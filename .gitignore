@@ -1,3 +1,4 @@
-# Binary
-media-downloader
+/iris
+/bin/
 *.exe
+.DS_Store
