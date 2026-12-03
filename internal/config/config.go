@@ -1,0 +1,206 @@
+package config
+
+import (
+	"errors"
+	"fmt"
+	"io/fs"
+	"net/url"
+	"os"
+	"path/filepath"
+	"strings"
+
+	"github.com/BurntSushi/toml"
+)
+
+type Config struct {
+	DownloadDir    string `toml:"download_dir"`
+	DownloadingDir string `toml:"downloading_dir"`
+	Quality        string `toml:"quality"`
+	HDR            string `toml:"hdr"`
+	Codecs         string `toml:"codecs"`
+	Parallel       int    `toml:"parallel"`
+	Audio          string `toml:"audio_languages"`
+	Subtitles      string `toml:"subtitle_languages"`
+	SpeedLimit     string `toml:"speed_limit"`
+	SpeedHours     string `toml:"speed_limit_hours"`
+	ServiceURL     string `toml:"service_url"`
+	TMDBToken      string `toml:"tmdb_token"`
+	RDKey          string `toml:"rd_key"`
+	Proxy          string `toml:"proxy"`
+	SFTP           SFTP   `toml:"sftp"`
+}
+
+type SFTP struct {
+	Host     string `toml:"host"`
+	Port     int    `toml:"port"`
+	User     string `toml:"user"`
+	Password string `toml:"password"`
+	KeyFile  string `toml:"key_file"`
+	HostKey  string `toml:"host_key"`
+	Path     string `toml:"path"`
+}
+
+func Default() Config {
+	home, _ := os.UserHomeDir()
+	return Config{
+		DownloadDir: filepath.Join(home, "Media"),
+		Quality:     "best",
+		Parallel:    3,
+		SFTP:        SFTP{Port: 22},
+	}
+}
+
+func Path() (string, error) {
+	if p := os.Getenv("IRIS_CONFIG"); p != "" {
+		return p, nil
+	}
+	if d := os.Getenv("XDG_CONFIG_HOME"); d != "" {
+		return filepath.Join(d, "iris", "config.toml"), nil
+	}
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return "", err
+	}
+	return filepath.Join(home, ".config", "iris", "config.toml"), nil
+}
+
+func Load() (Config, error) {
+	c := Default()
+	p, err := Path()
+	if err != nil {
+		return c, err
+	}
+	md, err := toml.DecodeFile(p, &c)
+	if errors.Is(err, fs.ErrNotExist) {
+		return c, nil
+	}
+	if err != nil {
+		return c, fmt.Errorf("%s: %w", p, err)
+	}
+	// Catch typos in setting names
+	if u := md.Undecoded(); len(u) > 0 {
+		return c, fmt.Errorf("%s: unknown setting %q", p, u[0].String())
+	}
+	for _, f := range Fields {
+		if err := f.Set(&c, f.Get(c)); err != nil {
+			return c, fmt.Errorf("%s: %s: %w", p, f.Key, err)
+		}
+	}
+	return c, nil
+}
+
+func (c *Config) tidy() {
+	c.DownloadDir = expand(c.DownloadDir)
+	c.DownloadingDir = expand(c.DownloadingDir)
+	c.SFTP.KeyFile = expand(c.SFTP.KeyFile)
+	c.ServiceURL = strings.TrimRight(c.ServiceURL, "/")
+}
+
+func (c Config) Save() error {
+	p, err := Path()
+	if err != nil {
+		return err
+	}
+	dir := filepath.Dir(p)
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return err
+	}
+	// Write with 0600 permissions
+	f, err := os.CreateTemp(dir, ".config-*")
+	if err != nil {
+		return err
+	}
+	defer os.Remove(f.Name())
+	if err := toml.NewEncoder(f).Encode(c); err != nil {
+		f.Close()
+		return err
+	}
+	if err := f.Close(); err != nil {
+		return err
+	}
+	return os.Rename(f.Name(), p)
+}
+
+// Find where unfinished files go, next to the library unless set
+func (c Config) Unfinished() (string, error) {
+	lib, err := filepath.Abs(c.DownloadDir)
+	if err != nil {
+		return "", err
+	}
+	d := c.DownloadingDir
+	if d == "" {
+		d = filepath.Join(filepath.Dir(lib), "Downloading")
+	}
+	if d, err = filepath.Abs(d); err != nil {
+		return "", err
+	}
+	if rel, err := filepath.Rel(lib, d); err == nil && filepath.IsLocal(rel) {
+		return "", fmt.Errorf("unfinished files can't go inside the library, change downloading_dir to a folder outside %s", lib)
+	}
+	return d, nil
+}
+
+// List settings needed to download
+func (c Config) Missing() []string {
+	var m []string
+	if c.TMDBToken == "" {
+		m = append(m, "tmdb_token")
+	}
+	if c.RDKey == "" {
+		m = append(m, "rd_key")
+	}
+	if c.ServiceURL == "" {
+		m = append(m, "service_url")
+	}
+	return m
+}
+
+// Bare host:port means socks5
+func ParseProxy(s string) (*url.URL, error) {
+	if strings.Contains(s, "://") {
+		u, err := url.Parse(s)
+		if err != nil {
+			return nil, errors.New("proxy is not a valid URL")
+		}
+		switch u.Scheme {
+		case "socks5", "socks5h", "http", "https":
+		default:
+			return nil, fmt.Errorf("proxy type %q is not supported", u.Scheme)
+		}
+		if u.Host == "" {
+			return nil, errors.New("proxy has no host")
+		}
+		return u, nil
+	}
+	p := strings.SplitN(s, ":", 4)
+	if (len(p) != 2 && len(p) != 4) || p[0] == "" || p[1] == "" {
+		return nil, errors.New("proxy should be host:port or host:port:user:pass")
+	}
+	u := &url.URL{Scheme: "socks5", Host: p[0] + ":" + p[1]}
+	if len(p) == 4 {
+		u.User = url.UserPassword(p[2], p[3])
+	}
+	return u, nil
+}
+
+func expand(p string) string {
+	if p == "~" || strings.HasPrefix(p, "~/") {
+		if home, err := os.UserHomeDir(); err == nil {
+			return filepath.Join(home, p[1:])
+		}
+	}
+	return p
+}
+
+func StateDir() (string, error) {
+	d := os.Getenv("XDG_STATE_HOME")
+	if d == "" {
+		home, err := os.UserHomeDir()
+		if err != nil {
+			return "", err
+		}
+		d = filepath.Join(home, ".local", "state")
+	}
+	d = filepath.Join(d, "iris")
+	return d, os.MkdirAll(d, 0o700)
+}
