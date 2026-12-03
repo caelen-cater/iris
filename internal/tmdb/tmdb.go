@@ -1,0 +1,178 @@
+package tmdb
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net/http"
+	"net/url"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/caelen-cater/iris/internal/netx"
+)
+
+const DefaultBase = "https://api.themoviedb.org/3"
+
+var ErrNotFound = errors.New("not found on TMDB")
+
+type Kind string
+
+const (
+	Movie Kind = "movie"
+	TV    Kind = "tv"
+)
+
+type Media struct {
+	Kind    Kind
+	ID      int
+	Title   string
+	Year    string
+	IMDB    string
+	Seasons []int
+	Minutes int
+}
+
+func (m Media) Name() string {
+	if m.Year == "" {
+		return m.Title
+	}
+	return m.Title + " (" + m.Year + ")"
+}
+
+type Episode struct {
+	Season  int    `json:"season_number"`
+	Number  int    `json:"episode_number"`
+	Name    string `json:"name"`
+	Aired   string `json:"air_date"`
+	Minutes int    `json:"runtime"`
+}
+
+type Client struct {
+	Base  string
+	Token string
+	HTTP  *http.Client
+	// How long to retry while offline
+	Patience time.Duration
+}
+
+func (c Client) get(ctx context.Context, path string, q url.Values, out any) error {
+	return netx.Keep(ctx, c.Patience, func() error { return c.once(ctx, path, q, out) })
+}
+
+func (c Client) once(ctx context.Context, path string, q url.Values, out any) error {
+	if q == nil {
+		q = url.Values{}
+	}
+	// Use v4 tokens as bearer, v3 keys as a parameter
+	bearer := strings.HasPrefix(c.Token, "eyJ")
+	if !bearer {
+		q.Set("api_key", c.Token)
+	}
+	req, err := http.NewRequestWithContext(ctx, "GET", c.Base+path+"?"+q.Encode(), nil)
+	if err != nil {
+		return netx.Scrub(err)
+	}
+	if bearer {
+		req.Header.Set("Authorization", "Bearer "+c.Token)
+	}
+	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
+	defer cancel()
+	req = req.WithContext(ctx)
+	req.Header.Set("Accept", "application/json")
+	req.Header.Set("User-Agent", netx.UserAgent)
+	res, err := c.HTTP.Do(req)
+	if err != nil {
+		return fmt.Errorf("can't reach TMDB: %w", netx.Scrub(err))
+	}
+	defer res.Body.Close()
+	switch res.StatusCode {
+	case http.StatusOK:
+		return json.NewDecoder(res.Body).Decode(out)
+	case http.StatusUnauthorized:
+		return errors.New("TMDB rejected tmdb_token")
+	case http.StatusNotFound:
+		return ErrNotFound
+	}
+	return fmt.Errorf("TMDB returned %s", res.Status)
+}
+
+// Check the token
+func (c Client) Ping(ctx context.Context) error {
+	var r struct{}
+	return c.get(ctx, "/configuration", nil, &r)
+}
+
+func (c Client) Search(ctx context.Context, query string) ([]Media, error) {
+	var r struct {
+		Results []struct {
+			ID    int    `json:"id"`
+			Type  string `json:"media_type"`
+			Title string `json:"title"`
+			Name  string `json:"name"`
+			Date  string `json:"release_date"`
+			Aired string `json:"first_air_date"`
+		} `json:"results"`
+	}
+	if err := c.get(ctx, "/search/multi", url.Values{"query": {query}}, &r); err != nil {
+		return nil, err
+	}
+	var out []Media
+	for _, x := range r.Results {
+		switch x.Type {
+		case "movie":
+			out = append(out, Media{Kind: Movie, ID: x.ID, Title: x.Title, Year: year(x.Date)})
+		case "tv":
+			out = append(out, Media{Kind: TV, ID: x.ID, Title: x.Name, Year: year(x.Aired)})
+		}
+	}
+	return out, nil
+}
+
+func (c Client) Get(ctx context.Context, kind Kind, id int) (Media, error) {
+	m := Media{Kind: kind, ID: id}
+	var r struct {
+		Title   string `json:"title"`
+		Name    string `json:"name"`
+		Date    string `json:"release_date"`
+		Aired   string `json:"first_air_date"`
+		Runtime int    `json:"runtime"`
+		Seasons []struct {
+			Number int `json:"season_number"`
+		} `json:"seasons"`
+		External struct {
+			IMDB string `json:"imdb_id"`
+		} `json:"external_ids"`
+	}
+	q := url.Values{"append_to_response": {"external_ids"}}
+	if err := c.get(ctx, "/"+string(kind)+"/"+strconv.Itoa(id), q, &r); err != nil {
+		return m, err
+	}
+	m.IMDB = r.External.IMDB
+	if kind == Movie {
+		m.Title, m.Year, m.Minutes = r.Title, year(r.Date), r.Runtime
+		return m, nil
+	}
+	m.Title, m.Year = r.Name, year(r.Aired)
+	for _, s := range r.Seasons {
+		m.Seasons = append(m.Seasons, s.Number)
+	}
+	return m, nil
+}
+
+func (c Client) Season(ctx context.Context, id, season int) ([]Episode, error) {
+	var r struct {
+		Episodes []Episode `json:"episodes"`
+	}
+	err := c.get(ctx, fmt.Sprintf("/tv/%d/season/%d", id, season), nil, &r)
+	return r.Episodes, err
+}
+
+func year(date string) string {
+	if len(date) < 4 {
+		return ""
+	}
+	return date[:4]
+}
