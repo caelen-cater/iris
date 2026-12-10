@@ -1,0 +1,610 @@
+package job
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"io/fs"
+	"os"
+	"path"
+	"path/filepath"
+	"slices"
+	"strconv"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/gofrs/flock"
+
+	"github.com/caelen-cater/iris/internal/config"
+	"github.com/caelen-cater/iris/internal/download"
+	"github.com/caelen-cater/iris/internal/lang"
+	"github.com/caelen-cater/iris/internal/library"
+	"github.com/caelen-cater/iris/internal/netx"
+	"github.com/caelen-cater/iris/internal/remote"
+	"github.com/caelen-cater/iris/internal/source"
+	"github.com/caelen-cater/iris/internal/throttle"
+	"github.com/caelen-cater/iris/internal/tmdb"
+	"github.com/caelen-cater/iris/internal/video"
+)
+
+var (
+	ErrBusy = errors.New("already being downloaded")
+)
+
+type Request struct {
+	Kind     tmdb.Kind
+	ID       int
+	Seasons  string
+	Episodes string
+	Quality  string
+	// Exact path for a single file
+	Output string
+}
+
+type Status int
+
+const (
+	Starting Status = iota
+	Fetching
+	Waiting
+	Uploading
+	Saved
+	Skipped
+	Broken
+)
+
+func (s Status) String() string {
+	return [...]string{"start", "progress", "waiting", "upload", "saved", "skipped", "failed"}[s]
+}
+
+func (s Status) Over() bool { return s >= Saved }
+
+type Event struct {
+	Status      Status
+	Label       string
+	Quality     string
+	Note        string // Path once saved, otherwise a reason
+	File        string // Where it is while downloading
+	Done, Total int64
+}
+
+type Runner struct {
+	Cfg    config.Config
+	TMDB   tmdb.Client
+	Source source.Client
+	Get    download.Getter
+	Slots  *Slots
+	// Gap between checks and total time for files another program has open
+	PendingGap, PendingFor time.Duration
+	On                     func(Event)
+}
+
+func New(c config.Config, on func(Event)) (*Runner, error) {
+	if m := c.Missing(); len(m) > 0 {
+		return nil, fmt.Errorf("%s not set yet", strings.Join(m, ", "))
+	}
+	h, err := netx.Client(c.Proxy)
+	if err != nil {
+		return nil, err
+	}
+	if err := throttle.Shared.Set(c.SpeedLimit, c.SpeedHours); err != nil {
+		return nil, err
+	}
+	var mu sync.Mutex
+	return &Runner{
+		Cfg:        c,
+		TMDB:       tmdb.Client{Base: tmdb.DefaultBase, Token: c.TMDBToken, HTTP: h, Patience: 2 * time.Minute},
+		Source:     source.Client{Base: c.ServiceURL, Key: c.RDKey, HTTP: h, Patience: 2 * time.Minute},
+		Get:        download.New(h),
+		Slots:      NewSlots(c.Parallel),
+		PendingGap: 30 * time.Second,
+		PendingFor: 20 * time.Minute,
+		On: func(e Event) {
+			if on != nil {
+				mu.Lock()
+				defer mu.Unlock()
+				on(e)
+			}
+		},
+	}, nil
+}
+
+type target struct {
+	label string
+	base  string
+	out   string // Exact path instead of base
+	ep    *tmdb.Episode
+}
+
+type Failures struct {
+	Of   int
+	Errs []error
+}
+
+func (f Failures) Error() string {
+	if f.Of == 1 {
+		return f.Errs[0].Error()
+	}
+	return fmt.Sprintf("%d of %d failed, first was %v", len(f.Errs), f.Of, f.Errs[0])
+}
+
+func (f Failures) Unwrap() []error { return f.Errs }
+
+// OnlyOpen is true if everything downloaded but some files couldn't be moved yet
+func OnlyOpen(err error) bool {
+	var f Failures
+	if !errors.As(err, &f) {
+		return errors.Is(err, download.ErrOpen)
+	}
+	return !slices.ContainsFunc(f.Errs, func(e error) bool { return !errors.Is(e, download.ErrOpen) })
+}
+
+func (r *Runner) Run(ctx context.Context, q Request) error {
+	quality := q.Quality
+	if quality == "" {
+		quality = r.Cfg.Quality
+	}
+	want, err := r.prefs(quality)
+	if err != nil {
+		return err
+	}
+	unlock, err := lock(q.Kind, q.ID)
+	if err != nil {
+		return err
+	}
+	defer unlock()
+
+	m, err := r.TMDB.Get(ctx, q.Kind, q.ID)
+	if err != nil {
+		return err
+	}
+	if m.IMDB == "" {
+		return fmt.Errorf("TMDB has no IMDb ID for %s, so it can't be looked up", m.Title)
+	}
+	todo, err := r.targets(ctx, m, q)
+	if err != nil {
+		return err
+	}
+	var s store
+	if q.Output == "" {
+		if s, err = r.open(); err != nil {
+			return err
+		}
+		defer s.close()
+	} else {
+		if len(todo) != 1 {
+			return errors.New("an output path only works for one film or episode")
+		}
+		todo[0].out = q.Output
+	}
+	errs := make([]error, len(todo))
+	try := func(i int) {
+		t := todo[i]
+		err := r.one(ctx, s, m, t, want)
+		if ctx.Err() != nil {
+			return
+		}
+		before := errs[i]
+		errs[i] = nil
+		if err != nil {
+			errs[i] = fmt.Errorf("%s: %w", t.label, err)
+		}
+		switch {
+		case errors.Is(err, download.ErrOpen) && errors.Is(before, download.ErrOpen):
+		case errors.Is(err, download.ErrOpen):
+			r.On(Event{Status: Waiting, Label: t.label, Note: err.Error()})
+		case err != nil:
+			r.On(Event{Status: Broken, Label: t.label, Note: err.Error()})
+		}
+	}
+
+	all := make([]int, len(todo))
+	for i := range all {
+		all[i] = i
+	}
+	r.pool(ctx, all, try)
+
+	// Check back on files another program has open
+	for start := time.Now(); ; {
+		var later []int
+		for i, err := range errs {
+			if errors.Is(err, download.ErrOpen) {
+				later = append(later, i)
+			}
+		}
+		if len(later) == 0 || ctx.Err() != nil {
+			break
+		}
+		if time.Since(start)+r.PendingGap > r.PendingFor {
+			for _, i := range later {
+				r.On(Event{Status: Broken, Label: todo[i].label, Note: errors.Unwrap(errs[i]).Error()})
+			}
+			break
+		}
+		if netx.Sleep(ctx, r.PendingGap) {
+			r.pool(ctx, later, try)
+		}
+	}
+	if s.conn != nil {
+		r.tidy(todo)
+	}
+	if ctx.Err() != nil {
+		return ctx.Err()
+	}
+	var bad []error
+	for _, err := range errs {
+		if err != nil {
+			bad = append(bad, err)
+		}
+	}
+	if len(bad) > 0 {
+		return Failures{len(todo), bad}
+	}
+	return nil
+}
+
+func (r *Runner) pool(ctx context.Context, todo []int, fn func(int)) {
+	next := make(chan int)
+	var wg sync.WaitGroup
+	for range min(r.Slots.N, len(todo)) {
+		wg.Go(func() {
+			for i := range next {
+				fn(i)
+			}
+		})
+	}
+	for _, i := range todo {
+		if ctx.Err() != nil {
+			break
+		}
+		next <- i
+	}
+	close(next)
+	wg.Wait()
+}
+
+// Remove empty show folders after uploads
+func (r *Runner) tidy(ts []target) {
+	for _, t := range ts {
+		for d := filepath.Dir(t.base); d != filepath.Clean(r.Cfg.DownloadDir) && os.Remove(d) == nil; {
+			d = filepath.Dir(d)
+		}
+	}
+}
+
+func (r *Runner) prefs(quality string) (p source.Prefs, err error) {
+	if p.Height, err = config.ParseQuality(quality); err != nil {
+		return p, err
+	}
+	if p.Audio, err = lang.Parse(r.Cfg.Audio); err != nil {
+		return p, err
+	}
+	if p.Subs, err = lang.Parse(r.Cfg.Subtitles); err != nil {
+		return p, err
+	}
+	if p.HDR, err = video.ParseHDR(r.Cfg.HDR); err != nil {
+		return p, err
+	}
+	p.Codecs, err = video.ParseCodecs(r.Cfg.Codecs)
+	return p, err
+}
+
+func (r *Runner) targets(ctx context.Context, m tmdb.Media, q Request) ([]target, error) {
+	dir := r.Cfg.DownloadDir
+	if m.Kind == tmdb.Movie {
+		return []target{{label: m.Name(), base: library.MoviePath(dir, m)}}, nil
+	}
+	seasons, err := Select("season", q.Seasons, m.Seasons)
+	if err != nil {
+		return nil, err
+	}
+	if q.Episodes != "" && len(seasons) > 1 {
+		return nil, errors.New("pick one season to choose episodes from")
+	}
+	today := time.Now().Format(time.DateOnly)
+	var out []target
+	for _, n := range seasons {
+		eps, err := r.TMDB.Season(ctx, m.ID, n)
+		if err != nil {
+			return nil, fmt.Errorf("season %d: %w", n, err)
+		}
+		byNum := map[int]tmdb.Episode{}
+		var have []int
+		for _, e := range eps {
+			e.Season = n
+			byNum[e.Number] = e
+			have = append(have, e.Number)
+		}
+		if len(have) == 0 {
+			continue
+		}
+		nums, err := Select("episode", q.Episodes, have)
+		if err != nil {
+			return nil, err
+		}
+		for _, k := range nums {
+			e := byNum[k]
+			if e.Aired > today {
+				continue
+			}
+			out = append(out, target{
+				label: fmt.Sprintf("%s S%02dE%02d %s", m.Title, n, k, e.Name),
+				base:  library.EpisodePath(dir, m, e),
+				ep:    &e,
+			})
+		}
+	}
+	if len(out) == 0 {
+		return nil, errors.New("nothing there has aired yet")
+	}
+	return out, nil
+}
+
+// Files already saved here and on the server
+type store struct {
+	local, far library.Index
+	conn       *remote.Conn
+}
+
+func (s store) close() {
+	if s.conn != nil {
+		s.conn.Close()
+	}
+}
+
+func (r *Runner) open() (s store, err error) {
+	if s.local, err = library.Scan(r.Cfg.DownloadDir); err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return s, err
+	}
+	if r.Cfg.SFTP.Host == "" {
+		return s, nil
+	}
+	if s.conn, err = remote.Dial(r.Cfg.SFTP); err != nil {
+		return s, err
+	}
+	if s.far, err = s.conn.Scan(); err != nil {
+		s.close()
+	}
+	return s, err
+}
+
+func find(ix library.Index, m tmdb.Media, t target) (library.Entry, bool) {
+	if t.ep == nil {
+		return ix.Movie(m)
+	}
+	return ix.Episode(m, t.ep.Season, t.ep.Number)
+}
+
+func (r *Runner) one(ctx context.Context, s store, m tmdb.Media, t target, want source.Prefs) error {
+	if _, ok := find(s.far, m, t); ok {
+		r.On(Event{Status: Skipped, Label: t.label, Note: "already on the server"})
+		return nil
+	}
+	have, ok := find(s.local, m, t)
+	if ok && s.conn == nil {
+		r.On(Event{Status: Skipped, Label: t.label, Note: "already have it"})
+		return nil
+	}
+	if err := r.Slots.take(ctx); err != nil {
+		return err
+	}
+	defer r.Slots.give()
+
+	file := have.Path // Reuse file from a failed upload
+	if !ok {
+		var err error
+		if file, err = r.fetch(ctx, m, t, want); err != nil {
+			return err
+		}
+	}
+	if s.conn == nil {
+		r.On(Event{Status: Saved, Label: t.label, Note: file})
+		return nil
+	}
+	rel, dest, err := r.dest(file)
+	if err != nil {
+		return err
+	}
+	err = s.conn.Put(ctx, file, rel, func(d, n int64) {
+		r.On(Event{Status: Uploading, Label: t.label, Done: d, Total: n})
+	})
+	if err != nil {
+		return err
+	}
+	if err := os.Remove(file); err != nil {
+		return err
+	}
+	r.On(Event{Status: Saved, Label: t.label, Note: dest})
+	return nil
+}
+
+// Work out where a file ends up, on the server if there is one
+func (r *Runner) dest(local string) (rel, full string, err error) {
+	if r.Cfg.SFTP.Host == "" {
+		return "", local, nil
+	}
+	rel, err = filepath.Rel(r.Cfg.DownloadDir, local)
+	return rel, r.Cfg.SFTP.Host + ":" + path.Join(r.Cfg.SFTP.Path, filepath.ToSlash(rel)), err
+}
+
+// Download to the folder for unfinished files, then move it into place
+func (r *Runner) fetch(ctx context.Context, m tmdb.Media, t target, want source.Prefs) (string, error) {
+	dir, err := r.Cfg.Unfinished()
+	if err == nil {
+		err = download.Folder(dir)
+	}
+	if err != nil {
+		return "", err
+	}
+	work := filepath.Join(dir, filepath.Base(t.base))
+	request := fmt.Sprint(want.Height, want.HDR, want.Codecs, want.Audio, want.Subs, t.base)
+	file, ok := download.Finished(work, request)
+	if !ok {
+		r.On(Event{Status: Starting, Label: t.label, Total: -1})
+		err = r.streams(ctx, m, t, want, download.Unfinished(work, request), func(st source.Stream) (err error) {
+			file, err = r.stream(ctx, st, t, work, request)
+			return err
+		})
+		if err != nil {
+			return "", err
+		}
+	}
+	to := t.out
+	if to == "" {
+		to = t.base + filepath.Ext(file)
+	}
+	return to, download.Move(work, request, to)
+}
+
+// Name a stream so it can be picked again to resume
+func name(st source.Stream) string { return st.Name + "\n" + st.Title }
+
+// Try streams in order until one works
+func (r *Runner) streams(ctx context.Context, m tmdb.Media, t target, want source.Prefs, last string, fn func(source.Stream) error) error {
+	var ss []source.Stream
+	var err error
+	if t.ep == nil {
+		ss, err = r.Source.Movie(ctx, m.IMDB)
+	} else {
+		ss, err = r.Source.Episode(ctx, m.IMDB, t.ep.Season, t.ep.Number)
+	}
+	if err != nil {
+		return err
+	}
+	want.Names = []string{m.Title}
+	if t.ep != nil {
+		want.Names = append(want.Names, t.ep.Name)
+	}
+	ranked := source.Rank(ss, want)
+	if i := slices.IndexFunc(ranked, func(st source.Stream) bool { return last != "" && name(st) == last }); i > 0 {
+		st := ranked[i]
+		ranked = slices.Insert(slices.Delete(ranked, i, i+1), 0, st)
+	}
+	for _, st := range ranked[:min(len(ranked), 8)] {
+		err = fn(st)
+		if err == nil || ctx.Err() != nil || errors.Is(err, download.ErrStalled) || netx.Offline(err) {
+			return err
+		}
+	}
+	return err
+}
+
+func (r *Runner) stream(ctx context.Context, st source.Stream, t target, base, request string) (string, error) {
+	e := Event{Label: t.label, Total: -1}
+	if h := st.Height(); h > 0 {
+		e.Quality = fmt.Sprintf("%dp", h)
+	}
+	return r.Get.Fetch(ctx, st.URL, base, download.Options{
+		For:    request,
+		Stream: name(st),
+		Progress: func(file string, d, n int64) {
+			e.Status, e.Note, e.File, e.Done, e.Total = Fetching, "", file, d, n
+			r.On(e)
+		},
+		Waiting: func(err error) {
+			e.Status, e.Note = Waiting, err.Error()
+			r.On(e)
+		},
+	})
+}
+
+// Stop the worker and a manual download sharing files
+func lock(k tmdb.Kind, id int) (func(), error) {
+	d, err := config.StateDir()
+	if err != nil {
+		return nil, err
+	}
+	d = filepath.Join(d, "locks")
+	if err := os.MkdirAll(d, 0o700); err != nil {
+		return nil, err
+	}
+	l := flock.New(filepath.Join(d, fmt.Sprintf("%s-%d", k, id)))
+	ok, err := l.TryLock()
+	if err != nil {
+		return nil, err
+	}
+	if !ok {
+		return nil, ErrBusy
+	}
+	return func() { l.Unlock() }, nil
+}
+
+func (r *Runner) Shows() ([]int, error) {
+	s, err := r.open()
+	if err != nil {
+		return nil, err
+	}
+	defer s.close()
+	var ids []int
+	for _, e := range append(s.local, s.far...) {
+		if id, err := strconv.Atoi(e.ID); err == nil && !e.Movie && !slices.Contains(ids, id) {
+			ids = append(ids, id)
+		}
+	}
+	return ids, nil
+}
+
+type Damaged struct {
+	library.Entry
+	Why error
+}
+
+func Check(dir string) ([]Damaged, error) {
+	ix, err := library.Scan(dir)
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil, nil
+	}
+	var out []Damaged
+	for _, e := range ix {
+		_, err := library.Verify(e.Path)
+		// Skip files that just can't be opened
+		if errors.Is(err, library.ErrTruncated) || errors.Is(err, library.ErrNotVideo) {
+			out = append(out, Damaged{e, err})
+		}
+	}
+	return out, err
+}
+
+// Replace a damaged file once the new one is complete
+func (r *Runner) Repair(ctx context.Context, d Damaged) error {
+	kind := tmdb.TV
+	if d.Movie {
+		kind = tmdb.Movie
+	}
+	id, err := strconv.Atoi(d.ID)
+	if err != nil {
+		return errors.New("named with an IMDb ID by v1, rename it with the TMDB ID first")
+	}
+	want, err := r.prefs(r.Cfg.Quality)
+	if err != nil {
+		return err
+	}
+	unlock, err := lock(kind, id)
+	if err != nil {
+		return err
+	}
+	defer unlock()
+	m, err := r.TMDB.Get(ctx, kind, id)
+	if err != nil {
+		return err
+	}
+	t := target{label: filepath.Base(d.Path), base: strings.TrimSuffix(d.Path, filepath.Ext(d.Path))}
+	if !d.Movie {
+		t.ep = &tmdb.Episode{Season: d.Season, Number: d.Episode}
+	}
+	p, err := r.fetch(ctx, m, t, want)
+	if ctx.Err() != nil {
+		return ctx.Err()
+	}
+	if err != nil {
+		return err
+	}
+	if p != d.Path {
+		if err := os.Remove(d.Path); err != nil {
+			return err
+		}
+	}
+	r.On(Event{Status: Saved, Label: t.label, Note: "replaced"})
+	return nil
+}
