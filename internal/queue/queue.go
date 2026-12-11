@@ -1,0 +1,256 @@
+package queue
+
+import (
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io/fs"
+	"os"
+	"path/filepath"
+	"strconv"
+	"time"
+
+	"github.com/gofrs/flock"
+
+	"github.com/caelen-cater/iris/internal/config"
+	"github.com/caelen-cater/iris/internal/tmdb"
+)
+
+type State string
+
+const (
+	Waiting State = "waiting"
+	Running State = "running"
+	Failed  State = "failed"
+)
+
+var (
+	ErrQueued  = errors.New("already in the queue")
+	ErrMissing = errors.New("not in the queue")
+	ErrRunning = errors.New("downloading right now")
+)
+
+type Item struct {
+	ID       int       `json:"id"`
+	Kind     tmdb.Kind `json:"kind"`
+	TMDB     int       `json:"tmdb"`
+	Title    string    `json:"title"`
+	Seasons  string    `json:"seasons,omitempty"`
+	Episodes string    `json:"episodes,omitempty"`
+	Quality  string    `json:"quality,omitempty"`
+	State    State     `json:"state"`
+	Tries    int       `json:"tries,omitempty"`
+	RetryAt  time.Time `json:"retry_at,omitzero"`
+	Error    string    `json:"error,omitempty"`
+	Added    time.Time `json:"added"`
+}
+
+func (i Item) same(o Item) bool {
+	return i.Kind == o.Kind && i.TMDB == o.TMDB && i.Seasons == o.Seasons && i.Episodes == o.Episodes
+}
+
+// Time between automatic retries
+var backoff = []time.Duration{5 * time.Minute, 30 * time.Minute, 3 * time.Hour, 24 * time.Hour}
+
+type Queue struct{ dir string }
+
+func Open() (Queue, error) {
+	d, err := config.StateDir()
+	return Queue{d}, err
+}
+
+type file struct {
+	Next  int    `json:"next"`
+	Items []Item `json:"items"`
+}
+
+func (q Queue) read() (file, error) {
+	f := file{Next: 1}
+	b, err := os.ReadFile(filepath.Join(q.dir, "queue.json"))
+	if errors.Is(err, fs.ErrNotExist) {
+		return f, nil
+	}
+	if err != nil {
+		return f, err
+	}
+	if err := json.Unmarshal(b, &f); err != nil {
+		return f, fmt.Errorf("queue file is damaged: %w", err)
+	}
+	return f, nil
+}
+
+func (q Queue) edit(fn func(*file) error) error {
+	l := flock.New(filepath.Join(q.dir, "queue.lock"))
+	if err := l.Lock(); err != nil {
+		return err
+	}
+	defer l.Unlock()
+	f, err := q.read()
+	if err != nil {
+		return err
+	}
+	if err := fn(&f); err != nil {
+		return err
+	}
+	b, err := json.MarshalIndent(f, "", "  ")
+	if err != nil {
+		return err
+	}
+	tmp := filepath.Join(q.dir, "queue.json.tmp")
+	if err := os.WriteFile(tmp, b, 0o600); err != nil {
+		return err
+	}
+	return os.Rename(tmp, filepath.Join(q.dir, "queue.json"))
+}
+
+func (f *file) find(id int) (int, error) {
+	for i, it := range f.Items {
+		if it.ID == id {
+			return i, nil
+		}
+	}
+	return 0, fmt.Errorf("%s: %w", strconv.Itoa(id), ErrMissing)
+}
+
+func (q Queue) Items() ([]Item, error) {
+	f, err := q.read()
+	return f.Items, err
+}
+
+func (q Queue) Add(it Item) (Item, error) {
+	err := q.edit(func(f *file) error {
+		for _, o := range f.Items {
+			if o.same(it) {
+				it = o
+				return ErrQueued
+			}
+		}
+		it.ID, it.State, it.Added = f.Next, Waiting, time.Now()
+		f.Next++
+		f.Items = append(f.Items, it)
+		return nil
+	})
+	return it, err
+}
+
+func (q Queue) Remove(id int) error {
+	return q.edit(func(f *file) error {
+		i, err := f.find(id)
+		if err != nil {
+			return err
+		}
+		if f.Items[i].State == Running {
+			return ErrRunning
+		}
+		f.Items = append(f.Items[:i], f.Items[i+1:]...)
+		return nil
+	})
+}
+
+func (q Queue) Retry(id int) error {
+	return q.edit(func(f *file) error {
+		i, err := f.find(id)
+		if err != nil {
+			return err
+		}
+		if it := &f.Items[i]; it.State != Running {
+			it.State, it.Tries, it.RetryAt, it.Error = Waiting, 0, time.Time{}, ""
+		}
+		return nil
+	})
+}
+
+// Held by the only worker allowed to run
+type Worker struct {
+	q Queue
+	l *flock.Flock
+}
+
+func (q Queue) Work() (w Worker, ok bool, err error) {
+	l := flock.New(filepath.Join(q.dir, "worker.lock"))
+	if ok, err = l.TryLock(); !ok || err != nil {
+		return w, false, err
+	}
+	// Reset items from a crashed worker
+	err = q.edit(func(f *file) error {
+		for i := range f.Items {
+			if f.Items[i].State == Running {
+				f.Items[i].State = Waiting
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		l.Unlock()
+		return w, false, err
+	}
+	return Worker{q, l}, true, nil
+}
+
+func (w Worker) Close() { w.l.Unlock() }
+
+func (w Worker) Next(now time.Time) (it Item, ok bool, err error) {
+	err = w.q.edit(func(f *file) error {
+		// Skip shows already downloading
+		busy := map[string]bool{}
+		for _, x := range f.Items {
+			if x.State == Running {
+				busy[fmt.Sprint(x.Kind, x.TMDB)] = true
+			}
+		}
+		for i, x := range f.Items {
+			if x.State == Waiting && !x.RetryAt.After(now) && !busy[fmt.Sprint(x.Kind, x.TMDB)] {
+				f.Items[i].State = Running
+				it, ok = f.Items[i], true
+				return nil
+			}
+		}
+		return nil
+	})
+	return it, ok, err
+}
+
+// Remove finished items, keep failed ones with a reason
+func (w Worker) Finish(id int, now time.Time, cause error) error {
+	return w.q.edit(func(f *file) error {
+		i, err := f.find(id)
+		if err != nil {
+			return err
+		}
+		if cause == nil {
+			f.Items = append(f.Items[:i], f.Items[i+1:]...)
+			return nil
+		}
+		it := &f.Items[i]
+		it.Error = cause.Error()
+		if it.Tries < len(backoff) {
+			it.State, it.RetryAt = Waiting, now.Add(backoff[it.Tries])
+		} else {
+			it.State, it.RetryAt = Failed, time.Time{}
+		}
+		it.Tries++
+		return nil
+	})
+}
+
+// Try again at a set time without counting a try
+func (w Worker) Later(id int, at time.Time, why error) error {
+	return w.q.edit(func(f *file) error {
+		i, err := f.find(id)
+		if err == nil {
+			f.Items[i].State, f.Items[i].RetryAt, f.Items[i].Error = Waiting, at, why.Error()
+		}
+		return err
+	})
+}
+
+// Return an unfinished item without counting a try
+func (w Worker) PutBack(id int) error {
+	return w.q.edit(func(f *file) error {
+		i, err := f.find(id)
+		if err == nil {
+			f.Items[i].State = Waiting
+		}
+		return err
+	})
+}
