@@ -1,0 +1,157 @@
+package worker
+
+import (
+	"context"
+	"encoding/binary"
+	"errors"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/caelen-cater/iris/internal/config"
+	"github.com/caelen-cater/iris/internal/job"
+	"github.com/caelen-cater/iris/internal/queue"
+	"github.com/caelen-cater/iris/internal/tmdb"
+)
+
+var video = append(binary.BigEndian.AppendUint32([]byte("\x00\x00\x00\x10ftypisom\x00\x00\x00\x00\x00\x00\x00\x08moov"), 1008), append([]byte("mdat"), make([]byte, 1000)...)...)
+
+// Serve film 1, leave out film 2 and half of show 3
+func setup(t *testing.T) (Worker, config.Config, *int) {
+	t.Helper()
+	t.Setenv("XDG_STATE_HOME", t.TempDir())
+	files := 0
+	var mu sync.Mutex
+	var s *httptest.Server
+	s = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch p := r.URL.Path; {
+		case p == "/3/movie/1":
+			w.Write([]byte(`{"title":"One","release_date":"1960-01-01","external_ids":{"imdb_id":"tt1"}}`))
+		case p == "/3/movie/2":
+			w.Write([]byte(`{"title":"Two","release_date":"1960-01-01","external_ids":{"imdb_id":"tt2"}}`))
+		case p == "/3/tv/3":
+			w.Write([]byte(`{"name":"Three","seasons":[{"season_number":0},{"season_number":1}],"external_ids":{"imdb_id":"tt3"}}`))
+		case p == "/3/tv/3/season/1":
+			w.Write([]byte(`{"episodes":[{"episode_number":1,"name":"A"},{"episode_number":2,"name":"B"},{"episode_number":3,"name":"C","air_date":"2999-01-01"}]}`))
+		case strings.HasSuffix(p, "/movie/tt1.json"), strings.HasSuffix(p, "/tt3:1:1.json"):
+			w.Write([]byte(`{"streams":[{"name":"720p","url":"` + s.URL + `/file"}]}`))
+		case p == "/file":
+			mu.Lock()
+			files++
+			mu.Unlock()
+			w.Header().Set("Content-Type", "video/mp4")
+			w.Write(video)
+		default:
+			w.WriteHeader(404)
+		}
+	}))
+	t.Cleanup(s.Close)
+	c := config.Default()
+	c.DownloadDir, c.ServiceURL, c.RDKey, c.TMDBToken = t.TempDir(), s.URL, "k", "t"
+	q, err := queue.Open()
+	if err != nil {
+		t.Fatal(err)
+	}
+	return Worker{Queue: q, Parallel: 2, Poll: 10 * time.Millisecond, Runner: func(on func(job.Event)) (*job.Runner, error) {
+		r, err := job.New(c, on)
+		if err == nil {
+			r.TMDB.Base = s.URL + "/3"
+		}
+		return r, err
+	}}, c, &files
+}
+
+func TestDrain(t *testing.T) {
+	w, c, files := setup(t)
+	for _, it := range []queue.Item{{Kind: tmdb.Movie, TMDB: 1}, {Kind: tmdb.Movie, TMDB: 2}, {Kind: tmdb.TV, TMDB: 3}} {
+		if _, err := w.Queue.Add(it); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if failed, err := w.Run(context.Background(), true); err != nil || failed != 2 {
+		t.Fatal(failed, err)
+	}
+	for _, p := range []string{"One (1960) [1].mp4", "Three [3]/Season 1/Three - S01E01 - A [3].mp4"} {
+		if _, err := os.Stat(filepath.Join(c.DownloadDir, p)); err != nil {
+			t.Error(err)
+		}
+	}
+	items, _ := w.Queue.Items()
+	if len(items) != 2 || items[0].TMDB != 2 || items[1].TMDB != 3 {
+		t.Fatalf("queue is %+v", items)
+	}
+	for _, it := range items {
+		if !strings.Contains(it.Error, "not available") {
+			t.Errorf("no reason kept: %+v", it)
+		}
+	}
+	// Fetch only what's missing
+	before := *files
+	w.Queue.Retry(items[1].ID)
+	w.Run(context.Background(), true)
+	if *files != before {
+		t.Error("downloaded an episode it already had")
+	}
+}
+
+func TestWatchesUntilStopped(t *testing.T) {
+	w, _, _ := setup(t)
+	ctx, stop := context.WithCancel(context.Background())
+	done := make(chan error)
+	go func() { _, err := w.Run(ctx, false); done <- err }()
+	time.Sleep(50 * time.Millisecond)
+	if _, ok := Current(); !ok {
+		t.Error("worker doesn't show as running")
+	}
+	if _, err := w.Run(ctx, true); !errors.Is(err, ErrBusy) {
+		t.Errorf("second worker: %v", err)
+	}
+	w.Queue.Add(queue.Item{Kind: tmdb.Movie, TMDB: 1})
+	for range 200 {
+		if items, _ := w.Queue.Items(); len(items) == 0 {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	if items, _ := w.Queue.Items(); len(items) != 0 {
+		t.Errorf("not picked up: %+v", items)
+	}
+	stop()
+	if err := <-done; err != nil {
+		t.Error(err)
+	}
+	if _, ok := Current(); ok {
+		t.Error("still shows as running")
+	}
+}
+
+func TestRepairKeepsOldFileOnFailure(t *testing.T) {
+	w, c, _ := setup(t)
+	good := filepath.Join(c.DownloadDir, "One (1960) [1].mp4")
+	bad := filepath.Join(c.DownloadDir, "Two (1960) [2].mp4")
+	os.WriteFile(good, video[:500], 0o644)
+	os.WriteFile(bad, video[:500], 0o644)
+	os.WriteFile(filepath.Join(c.DownloadDir, "[Group] holiday.mp4"), nil, 0o644)
+	ds, err := job.Check(c.DownloadDir)
+	if err != nil || len(ds) != 2 {
+		t.Fatalf("%v %v", ds, err)
+	}
+	r, _ := w.Runner(nil)
+	for _, d := range ds {
+		err := r.Repair(context.Background(), d)
+		if (err == nil) != (d.Path == good) {
+			t.Errorf("%s: %v", d.Path, err)
+		}
+	}
+	if b, _ := os.ReadFile(good); len(b) != len(video) {
+		t.Error("not repaired")
+	}
+	if _, err := os.Stat(bad); err != nil {
+		t.Error("deleted a file it couldn't replace")
+	}
+}

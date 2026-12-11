@@ -1,0 +1,211 @@
+package worker
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"os"
+	"path/filepath"
+	"slices"
+	"sync"
+	"time"
+
+	"github.com/caelen-cater/iris/internal/config"
+	"github.com/caelen-cater/iris/internal/job"
+	"github.com/caelen-cater/iris/internal/queue"
+	"github.com/caelen-cater/iris/internal/throttle"
+)
+
+var ErrBusy = errors.New("another worker is already running")
+
+type Active struct {
+	Item    int        `json:"item"`
+	Label   string     `json:"label"`
+	Quality string     `json:"quality,omitempty"`
+	Note    string     `json:"note,omitempty"`
+	File    string     `json:"file,omitempty"`
+	Status  job.Status `json:"status"`
+	Done    int64      `json:"done"`
+	Total   int64      `json:"total"`
+}
+
+type State struct {
+	Active  []Active  `json:"active"`
+	Problem string    `json:"problem,omitempty"`
+	At      time.Time `json:"at"`
+}
+
+func statePath() (string, error) {
+	d, err := config.StateDir()
+	return filepath.Join(d, "progress.json"), err
+}
+
+// Stale state means no worker is running
+func Current() (State, bool) {
+	var s State
+	path, err := statePath()
+	if err != nil {
+		return s, false
+	}
+	b, err := os.ReadFile(path)
+	if err != nil || json.Unmarshal(b, &s) != nil {
+		return s, false
+	}
+	return s, time.Since(s.At) < 10*time.Second
+}
+
+type board struct {
+	mu   sync.Mutex
+	s    State
+	last time.Time
+}
+
+func (b *board) event(item int, e job.Event) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	a := Active{item, e.Label, e.Quality, e.Note, e.File, e.Status, e.Done, e.Total}
+	i := slices.IndexFunc(b.s.Active, func(x Active) bool { return x.Item == item && x.Label == e.Label })
+	switch {
+	case e.Status.Over() && i >= 0:
+		b.s.Active = slices.Delete(b.s.Active, i, i+1)
+	case e.Status.Over():
+	case i >= 0:
+		b.s.Active[i] = a
+	default:
+		b.s.Active = append(b.s.Active, a)
+	}
+	if time.Since(b.last) > 400*time.Millisecond {
+		b.write()
+	}
+}
+
+func (b *board) problem(err error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.s.Problem = ""
+	if err != nil {
+		b.s.Problem = err.Error()
+	}
+	b.write()
+}
+
+func (b *board) write() {
+	path, err := statePath()
+	if err != nil {
+		return
+	}
+	b.last = time.Now()
+	b.s.At = b.last
+	x, _ := json.Marshal(b.s)
+	if os.WriteFile(path+".tmp", x, 0o600) == nil {
+		os.Rename(path+".tmp", path)
+	}
+}
+
+type Worker struct {
+	Queue queue.Queue
+	// Build a runner per item so config changes apply
+	Runner   func(on func(job.Event)) (*job.Runner, error)
+	Parallel int
+	Poll     time.Duration
+	On       func(job.Event)
+}
+
+func New(q queue.Queue, parallel int) Worker {
+	return Worker{Queue: q, Parallel: parallel, Poll: 2 * time.Second, Runner: func(on func(job.Event)) (*job.Runner, error) {
+		c, err := config.Load()
+		if err != nil {
+			return nil, err
+		}
+		return job.New(c, on)
+	}}
+}
+
+// Process the queue, drain stops once nothing is ready
+func (w Worker) Run(ctx context.Context, drain bool) (failed int, err error) {
+	h, ok, err := w.Queue.Work()
+	if err != nil {
+		return 0, err
+	}
+	if !ok {
+		return 0, ErrBusy
+	}
+	defer h.Close()
+	defer func() {
+		if p, err := statePath(); err == nil {
+			os.Remove(p)
+		}
+	}()
+
+	slots := job.NewSlots(w.Parallel)
+	b := &board{}
+	var onMu sync.Mutex
+	done := make(chan error)
+	running := 0
+	for {
+		var problem error
+		// Apply a changed speed limit to downloads already running
+		if c, err := config.Load(); err == nil {
+			throttle.Shared.Set(c.SpeedLimit, c.SpeedHours)
+		}
+		for running < slots.N && ctx.Err() == nil {
+			id := new(int)
+			r, err := w.Runner(func(e job.Event) {
+				b.event(*id, e)
+				if w.On != nil {
+					onMu.Lock()
+					defer onMu.Unlock()
+					w.On(e)
+				}
+			})
+			if err != nil {
+				problem = err
+				break
+			}
+			it, ok, err := h.Next(time.Now())
+			if err != nil {
+				problem = err
+				break
+			}
+			if !ok {
+				break
+			}
+			*id, r.Slots = it.ID, slots
+			running++
+			go func() { done <- w.do(ctx, h, r, it) }()
+		}
+		if running == 0 && (drain || ctx.Err() != nil) {
+			return failed, problem
+		}
+		b.problem(problem)
+
+		// Wait for running downloads to stop
+		stopped := ctx.Done()
+		if ctx.Err() != nil {
+			stopped = nil
+		}
+		select {
+		case <-stopped:
+		case err := <-done:
+			running--
+			if err != nil {
+				failed++
+			}
+		case <-time.After(w.Poll):
+		}
+	}
+}
+
+func (w Worker) do(ctx context.Context, h queue.Worker, r *job.Runner, it queue.Item) error {
+	err := r.Run(ctx, job.Request{
+		Kind: it.Kind, ID: it.TMDB, Seasons: it.Seasons, Episodes: it.Episodes,
+		Quality: it.Quality,
+	})
+	if ctx.Err() != nil {
+		return errors.Join(ctx.Err(), h.PutBack(it.ID))
+	}
+	if job.OnlyOpen(err) {
+		return errors.Join(err, h.Later(it.ID, time.Now().Add(5*time.Minute), err))
+	}
+	return errors.Join(err, h.Finish(it.ID, time.Now(), err))
+}
