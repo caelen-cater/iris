@@ -51,7 +51,7 @@ func newEnv(t *testing.T) env {
 
 func (e env) run(args ...string) (int, string, string) {
 	var out, errOut bytes.Buffer
-	a := &app{out: &out, newRunner: func(c config.Config, on func(job.Event)) (*job.Runner, error) {
+	a := &app{out: &out, install: func() error { return nil }, newRunner: func(c config.Config, on func(job.Event)) (*job.Runner, error) {
 		r, err := job.New(c, on)
 		if err == nil {
 			r.TMDB.Base = e.url + "/3"
@@ -83,7 +83,7 @@ func TestExitCodes(t *testing.T) {
 		{0, "get movie 1"}, {0, "get movie 1"}, {1, "get movie 2"}, {1, "get movie 9"},
 		{2, "get movie x"}, {2, "get book 1"}, {2, "get movie 1 -s 1"}, {2, "get tv 1 -e 1"},
 		{2, "get movie 1 -q great"}, {2, "get movie"}, {2, "nonsense"}, {2, "get movie 1 --rd-key x"},
-		{2, "config set nope x"}, {2, "config set parallel 0"}, {0, "search film"},
+		{2, "config set nope x"}, {2, "config set parallel 0"}, {1, "queue remove 7"}, {0, "search film"},
 	} {
 		if code, out, err := e.run(strings.Fields(c.args)...); code != c.want {
 			t.Errorf("iris %s: %d, want %d\n%s%s", c.args, code, c.want, out, err)
@@ -113,6 +113,27 @@ func TestJSONLines(t *testing.T) {
 	}
 	if events[0] != "start" || events[len(events)-1] != "done" {
 		t.Error(events)
+	}
+}
+
+func TestQueueCommands(t *testing.T) {
+	e := newEnv(t)
+	e.configure()
+	e.run("add", "movie", "1")
+	e.run("add", "movie", "2")
+	if code, _, err := e.run("add", "movie", "1"); code != 1 || !strings.Contains(err, "already in the queue") {
+		t.Errorf("%d %s", code, err)
+	}
+	if code, out, _ := e.run("queue", "run"); code != 1 {
+		t.Errorf("%d %s", code, out)
+	}
+	_, out, _ := e.run("queue")
+	if strings.Contains(out, "Film 1") || !strings.Contains(out, "not available from your service") {
+		t.Error(out)
+	}
+	e.run("queue", "remove", "2")
+	if _, out, _ := e.run("queue"); out != "queue is empty\n" {
+		t.Error(out)
 	}
 }
 

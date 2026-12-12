@@ -22,7 +22,10 @@ import (
 	"github.com/caelen-cater/iris/internal/config"
 	"github.com/caelen-cater/iris/internal/job"
 	"github.com/caelen-cater/iris/internal/netx"
+	"github.com/caelen-cater/iris/internal/queue"
+	"github.com/caelen-cater/iris/internal/service"
 	"github.com/caelen-cater/iris/internal/tmdb"
+	"github.com/caelen-cater/iris/internal/worker"
 )
 
 // Exit codes
@@ -45,12 +48,13 @@ type app struct {
 	json bool
 	// Swapped in tests
 	newRunner func(config.Config, func(job.Event)) (*job.Runner, error)
+	install   func() error
 }
 
 func Main(version string, args []string, out, errOut io.Writer) int {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
-	a := &app{out: out, newRunner: job.New}
+	a := &app{out: out, newRunner: job.New, install: service.Install}
 	return run(ctx, a, version, args, errOut)
 }
 
@@ -113,7 +117,7 @@ func (a *app) root(version string) *cobra.Command {
 		RunE:          func(c *cobra.Command, _ []string) error { return c.Help() },
 	}
 	root.PersistentFlags().BoolVar(&a.json, "json", false, "one JSON object per line")
-	root.AddCommand(a.search(), a.get(), a.missing(), a.check(), a.config())
+	root.AddCommand(a.search(), a.get(), a.add(), a.queue(), a.missing(), a.check(), a.config(), a.worker())
 	return root
 }
 
@@ -261,6 +265,152 @@ func (a *app) jobs(ctx context.Context, hide bool, fn func(*job.Runner) error) e
 	p.summary()
 	if err != nil {
 		return said{err}
+	}
+	return nil
+}
+
+func (a *app) add() *cobra.Command {
+	var p pick
+	c := &cobra.Command{
+		Use: "add movie|tv <tmdb id>", Short: "Add to the queue", Args: cobra.ExactArgs(2),
+		RunE: func(c *cobra.Command, args []string) error {
+			k, id, err := target(args)
+			if err == nil {
+				err = p.check(k)
+			}
+			if err != nil {
+				return err
+			}
+			r, err := a.runner(nil)
+			if err != nil {
+				return err
+			}
+			r.TMDB.Patience = 0
+			m, err := r.TMDB.Get(c.Context(), k, id)
+			if err != nil {
+				return err
+			}
+			q, err := queue.Open()
+			if err != nil {
+				return err
+			}
+			it, err := q.Add(queue.Item{Kind: k, TMDB: id, Title: m.Name(), Seasons: p.seasons, Episodes: p.episodes,
+				Quality: p.quality})
+			if err != nil {
+				return fmt.Errorf("%s: %w", m.Name(), err)
+			}
+			if a.json {
+				return a.object(it)
+			}
+			fmt.Fprintf(a.out, "queued id=%d title=%q\n", it.ID, it.Title)
+			if _, ok := worker.Current(); !ok {
+				fmt.Fprintln(a.out, "no worker is running, start one with: iris worker install")
+			}
+			return nil
+		},
+	}
+	p.flags(c)
+	return c
+}
+
+func (a *app) queue() *cobra.Command {
+	each := func(use, short string, fn func(queue.Queue, int) error) *cobra.Command {
+		return &cobra.Command{Use: use + " <id>...", Short: short, Args: cobra.MinimumNArgs(1),
+			RunE: func(_ *cobra.Command, args []string) error {
+				q, err := queue.Open()
+				if err != nil {
+					return err
+				}
+				for _, s := range args {
+					id, err := strconv.Atoi(s)
+					if err != nil {
+						return setup{fmt.Errorf("%q isn't a queue ID", s)}
+					}
+					if err := fn(q, id); err != nil {
+						return err
+					}
+				}
+				return nil
+			}}
+	}
+	c := &cobra.Command{Use: "queue", Short: "Show the queue", Args: cobra.NoArgs,
+		RunE: func(*cobra.Command, []string) error {
+			q, err := queue.Open()
+			if err != nil {
+				return err
+			}
+			items, err := q.Items()
+			if err != nil {
+				return err
+			}
+			if a.json {
+				for _, it := range items {
+					a.object(it)
+				}
+				return nil
+			}
+			if len(items) == 0 {
+				fmt.Fprintln(a.out, "queue is empty")
+				return nil
+			}
+			rows := [][]string{{"ID", "STATE", "KIND", "TMDB", "TITLE", "DETAIL"}}
+			for _, it := range items {
+				rows = append(rows, []string{strconv.Itoa(it.ID), string(it.State), string(it.Kind), strconv.Itoa(it.TMDB), it.Title, detail(it)})
+			}
+			a.table(rows)
+			return nil
+		}}
+	c.AddCommand(
+		each("remove", "Take items out", queue.Queue.Remove),
+		each("retry", "Try failed items again now", queue.Queue.Retry),
+		&cobra.Command{Use: "run", Short: "Work through the queue once, then exit", Args: cobra.NoArgs,
+			RunE: func(c *cobra.Command, _ []string) error { return a.work(c.Context(), true) }},
+	)
+	return c
+}
+
+func detail(it queue.Item) string {
+	var d []string
+	if it.Seasons != "" {
+		d = append(d, "season "+it.Seasons)
+	}
+	if it.Episodes != "" {
+		d = append(d, "episode "+it.Episodes)
+	}
+	if it.Error != "" {
+		d = append(d, it.Error)
+	}
+	if it.State == queue.Waiting && time.Until(it.RetryAt) > 0 {
+		d = append(d, "trying again at "+it.RetryAt.Local().Format("15:04"))
+	}
+	return strings.Join(d, ", ")
+}
+
+func (a *app) work(ctx context.Context, drain bool) error {
+	c, err := a.load()
+	if err != nil {
+		return err
+	}
+	if drain {
+		if _, err := a.runner(nil); err != nil {
+			return err
+		}
+	}
+	q, err := queue.Open()
+	if err != nil {
+		return err
+	}
+	p := newPrinter(a.out, a.json)
+	w := worker.New(q, c.Parallel)
+	w.On = p.event
+	w.Runner = func(on func(job.Event)) (*job.Runner, error) { return a.runner(on) }
+	failed, err := w.Run(ctx, drain)
+	if err != nil {
+		return err
+	}
+	p.summary()
+	if drain && failed > 0 {
+		return said{errors.New("some items failed")}
 	}
 	return nil
 }
@@ -423,4 +573,48 @@ func ask(what string) (string, error) {
 	b, err := term.ReadPassword(in)
 	fmt.Fprintln(os.Stderr)
 	return string(b), err
+}
+
+func (a *app) worker() *cobra.Command {
+	c := &cobra.Command{Use: "worker", Short: "Watch the queue and download whatever lands in it", Args: cobra.NoArgs,
+		RunE: func(c *cobra.Command, _ []string) error { return a.work(c.Context(), false) }}
+	c.AddCommand(
+		&cobra.Command{Use: "install", Short: "Run the worker in the background, now and at every login", Args: cobra.NoArgs,
+			RunE: func(*cobra.Command, []string) error {
+				if _, err := a.runner(nil); err != nil {
+					return err
+				}
+				if err := a.install(); err != nil {
+					return err
+				}
+				fmt.Fprintln(a.out, "worker installed and running")
+				return nil
+			}},
+		&cobra.Command{Use: "uninstall", Short: "Stop and remove the background worker", Args: cobra.NoArgs,
+			RunE: func(*cobra.Command, []string) error { return service.Uninstall() }},
+		&cobra.Command{Use: "status", Short: "Show what the worker is doing", Args: cobra.NoArgs,
+			RunE: func(*cobra.Command, []string) error {
+				s, up := worker.Current()
+				if a.json {
+					return a.object(map[string]any{"running": up, "installed": service.Installed(), "state": s})
+				}
+				fmt.Fprintf(a.out, "running=%t installed=%t\n", up, service.Installed())
+				if up && s.Problem != "" {
+					fmt.Fprintf(a.out, "problem=%q\n", s.Problem)
+				}
+				for _, x := range s.Active {
+					if up {
+						p := newPrinter(a.out, false)
+						l := line{Time: time.Now(), Event: x.Status.String(), Item: x.Label, Quality: x.Quality, Reason: x.Note, Done: &x.Done}
+						if x.Total > 0 {
+							pc := float64(x.Done*1000/x.Total) / 10
+							l.Total, l.Percent = &x.Total, &pc
+						}
+						p.write(l)
+					}
+				}
+				return nil
+			}},
+	)
+	return c
 }
