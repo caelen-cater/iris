@@ -20,6 +20,7 @@ import (
 	"golang.org/x/term"
 
 	"github.com/caelen-cater/iris/internal/config"
+	"github.com/caelen-cater/iris/internal/doctor"
 	"github.com/caelen-cater/iris/internal/job"
 	"github.com/caelen-cater/iris/internal/netx"
 	"github.com/caelen-cater/iris/internal/queue"
@@ -44,17 +45,19 @@ type setup struct{ error }
 func (e setup) Unwrap() error { return e.error }
 
 type app struct {
+	in   io.Reader
 	out  io.Writer
 	json bool
 	// Swapped in tests
 	newRunner func(config.Config, func(job.Event)) (*job.Runner, error)
+	newDoctor func(config.Config) (*doctor.Doctor, error)
 	install   func() error
 }
 
 func Main(version string, args []string, out, errOut io.Writer) int {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
-	a := &app{out: out, newRunner: job.New, install: service.Install}
+	a := &app{in: os.Stdin, out: out, newRunner: job.New, newDoctor: doctor.New, install: service.Install}
 	return run(ctx, a, version, args, errOut)
 }
 
@@ -117,7 +120,7 @@ func (a *app) root(version string) *cobra.Command {
 		RunE:          func(c *cobra.Command, _ []string) error { return c.Help() },
 	}
 	root.PersistentFlags().BoolVar(&a.json, "json", false, "one JSON object per line")
-	root.AddCommand(a.search(), a.get(), a.add(), a.queue(), a.missing(), a.check(), a.config(), a.worker())
+	root.AddCommand(a.setup(), a.doctor(), a.search(), a.get(), a.add(), a.queue(), a.missing(), a.check(), a.config(), a.worker())
 	return root
 }
 
@@ -135,7 +138,7 @@ func (a *app) runner(on func(job.Event)) (*job.Runner, error) {
 		return nil, err
 	}
 	if m := c.Missing(); len(m) > 0 {
-		return nil, setup{fmt.Errorf("%s not set, use: iris config set", strings.Join(m, ", "))}
+		return nil, setup{fmt.Errorf("%s not set, run: iris setup", strings.Join(m, ", "))}
 	}
 	return a.newRunner(c, on)
 }

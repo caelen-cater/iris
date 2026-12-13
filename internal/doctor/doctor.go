@@ -1,0 +1,303 @@
+package doctor
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io/fs"
+	"net/http"
+	"os"
+	"path/filepath"
+	"runtime"
+	"time"
+
+	"github.com/caelen-cater/iris/internal/config"
+	"github.com/caelen-cater/iris/internal/format"
+	"github.com/caelen-cater/iris/internal/netx"
+	"github.com/caelen-cater/iris/internal/queue"
+	"github.com/caelen-cater/iris/internal/remote"
+	"github.com/caelen-cater/iris/internal/service"
+	"github.com/caelen-cater/iris/internal/tmdb"
+	"github.com/caelen-cater/iris/internal/worker"
+)
+
+type State string
+
+const (
+	OK   State = "ok"
+	Warn State = "warn"
+	Fail State = "fail"
+)
+
+type Result struct {
+	Check  string `json:"check"`
+	State  State  `json:"state"`
+	Detail string `json:"detail"`
+	Fix    string `json:"fix,omitempty"`
+}
+
+type Doctor struct {
+	Cfg  config.Config
+	TMDB string
+	RD   string
+	HTTP *http.Client
+}
+
+func New(c config.Config) (*Doctor, error) {
+	h, err := netx.Client(c.Proxy)
+	if err != nil {
+		return nil, err
+	}
+	h.Timeout = 20 * time.Second
+	return &Doctor{Cfg: c, TMDB: tmdb.DefaultBase, RD: "https://api.real-debrid.com/rest/1.0", HTTP: h}, nil
+}
+
+// Run every check that applies
+func (d *Doctor) Run(ctx context.Context, emit func(Result)) (failed int) {
+	checks := []func(context.Context) Result{d.File, d.Token, d.Debrid, d.Service, d.Folder, d.Unfinished}
+	if d.Cfg.SFTP.Host != "" {
+		checks = append(checks, d.SFTP)
+	}
+	checks = append(checks, d.Worker, d.Queue)
+	for _, c := range checks {
+		if ctx.Err() != nil {
+			return failed
+		}
+		r := c(ctx)
+		if r.State == Fail {
+			failed++
+		}
+		emit(r)
+	}
+	return failed
+}
+
+func (d *Doctor) File(context.Context) Result {
+	r := Result{Check: "config", State: OK}
+	p, err := config.Path()
+	if err != nil {
+		return r.fail(err.Error(), "")
+	}
+	st, err := os.Stat(p)
+	switch {
+	case errors.Is(err, fs.ErrNotExist):
+		return r.fail("No config file yet", "iris setup")
+	case err != nil:
+		return r.fail(err.Error(), "")
+	case runtime.GOOS != "windows" && st.Mode().Perm()&0o077 != 0:
+		return r.warn("Other users on this computer can read your keys", "chmod 600 "+p)
+	}
+	r.Detail = p
+	return r
+}
+
+func (d *Doctor) Token(ctx context.Context) Result {
+	r := Result{Check: "tmdb", State: OK, Detail: "Token works"}
+	if d.Cfg.TMDBToken == "" {
+		return r.fail("No token set", "iris config set tmdb_token")
+	}
+	err := tmdb.Client{Base: d.TMDB, Token: d.Cfg.TMDBToken, HTTP: d.HTTP}.Ping(ctx)
+	if netx.Offline(err) {
+		return r.fail(err.Error(), d.connection())
+	}
+	if err != nil {
+		return r.fail(err.Error(), "iris config set tmdb_token")
+	}
+	return r
+}
+
+func (d *Doctor) Debrid(ctx context.Context) Result {
+	r := Result{Check: "real-debrid", State: OK}
+	const fix = "iris config set rd_key"
+	if d.Cfg.RDKey == "" {
+		return r.fail("No key set", fix)
+	}
+	req, err := http.NewRequestWithContext(ctx, "GET", d.RD+"/user", nil)
+	if err != nil {
+		return r.fail(err.Error(), "")
+	}
+	req.Header.Set("Authorization", "Bearer "+d.Cfg.RDKey)
+	req.Header.Set("User-Agent", netx.UserAgent)
+	res, err := d.HTTP.Do(req)
+	if err != nil {
+		return r.fail(netx.Scrub(err).Error(), d.connection())
+	}
+	defer res.Body.Close()
+	switch res.StatusCode {
+	case http.StatusOK:
+	case http.StatusUnauthorized:
+		return r.fail("Key rejected", fix)
+	case http.StatusForbidden:
+		return r.fail("Account locked or not allowed", "Check your account on the Real-Debrid site")
+	default:
+		return r.fail("Real-Debrid returned "+res.Status, "Try again later")
+	}
+	var u struct {
+		Type    string `json:"type"`
+		Seconds int64  `json:"premium"`
+	}
+	if err := json.NewDecoder(res.Body).Decode(&u); err != nil {
+		return r.fail("Real-Debrid sent something unexpected", "Try again later")
+	}
+	const renew = "Renew it on the Real-Debrid site"
+	left := time.Duration(u.Seconds) * time.Second
+	if u.Type != "premium" || left <= 0 {
+		return r.fail("Subscription has ended", renew)
+	}
+	until := "Subscription runs until " + time.Now().Add(left).Format("2 January 2006")
+	if left < 7*24*time.Hour {
+		return r.warn(until, renew)
+	}
+	r.Detail = until
+	return r
+}
+
+func (d *Doctor) Service(ctx context.Context) Result {
+	r := Result{Check: "service", State: OK, Detail: "Answering"}
+	const fix = "iris config set service_url"
+	if d.Cfg.ServiceURL == "" {
+		return r.fail("No service URL set", fix)
+	}
+	req, err := http.NewRequestWithContext(ctx, "GET", d.Cfg.ServiceURL+"/realdebrid="+d.Cfg.RDKey+"/manifest.json", nil)
+	if err != nil {
+		return r.fail("Service URL isn't valid", fix)
+	}
+	req.Header.Set("User-Agent", netx.UserAgent)
+	res, err := d.HTTP.Do(req)
+	if err != nil {
+		return r.fail(netx.Scrub(err).Error(), fix)
+	}
+	res.Body.Close()
+	// A manifest is optional, any normal answer means it's up
+	if res.StatusCode >= 500 || res.StatusCode == http.StatusForbidden || res.StatusCode == http.StatusUnauthorized {
+		return r.fail("Service returned "+res.Status, "Check the service is running and lets you in")
+	}
+	return r
+}
+
+func (d *Doctor) Folder(context.Context) Result {
+	r := Result{Check: "folder", State: OK, Detail: d.Cfg.DownloadDir}
+	const fix = "iris config set download_dir"
+	dir, err := writable(d.Cfg.DownloadDir)
+	if err != nil {
+		return r.fail(err.Error(), fix)
+	}
+	if n, ok := free(dir); ok {
+		r.Detail += ", " + format.Size(n) + " free"
+		if n < 10<<30 {
+			return r.warn(r.Detail, "Free up some space or change download_dir")
+		}
+	}
+	return r
+}
+
+// Find the closest folder that exists and test it, the rest gets made on the first download
+func writable(dir string) (string, error) {
+	st, err := os.Stat(dir)
+	for errors.Is(err, fs.ErrNotExist) && dir != filepath.Dir(dir) {
+		dir = filepath.Dir(dir)
+		st, err = os.Stat(dir)
+	}
+	if err != nil {
+		return dir, err
+	}
+	if !st.IsDir() {
+		return dir, fmt.Errorf("%s is a file", dir)
+	}
+	f, err := os.CreateTemp(dir, ".iris-*")
+	if err != nil {
+		return dir, fmt.Errorf("Can't write to %s", dir)
+	}
+	f.Close()
+	return dir, os.Remove(f.Name())
+}
+
+func (d *Doctor) Unfinished(context.Context) Result {
+	r := Result{Check: "unfinished", State: OK}
+	const fix = "iris config set downloading_dir"
+	p, err := d.Cfg.Unfinished()
+	if err != nil {
+		return r.fail(err.Error(), fix)
+	}
+	near, err := writable(p)
+	if err != nil {
+		return r.fail(err.Error(), fix)
+	}
+	if lib, err := writable(d.Cfg.DownloadDir); err == nil && !sameDrive(near, lib) {
+		return r.warn(p+" is on a different drive to your library, so finished files are copied instead of moved", fix)
+	}
+	r.Detail = p
+	return r
+}
+
+func (d *Doctor) SFTP(context.Context) Result {
+	r := Result{Check: "sftp", State: OK, Detail: d.Cfg.SFTP.Host + " works"}
+	c, err := remote.Dial(d.Cfg.SFTP)
+	var u remote.UnknownHost
+	if errors.As(err, &u) {
+		return r.fail("Server isn't trusted yet", "If this is its key: iris config set sftp.host_key "+u.Fingerprint)
+	}
+	if err != nil {
+		return r.fail(err.Error(), "Check the sftp settings with: iris config")
+	}
+	defer c.Close()
+	if err := c.Test(); err != nil {
+		return r.fail(err.Error(), "iris config set sftp.path")
+	}
+	return r
+}
+
+func (d *Doctor) Worker(context.Context) Result {
+	r := Result{Check: "worker", State: OK, Detail: "Running"}
+	s, up := worker.Current()
+	switch {
+	case up && s.Problem != "":
+		return r.fail(s.Problem, "")
+	case up:
+		return r
+	case service.Installed():
+		return r.fail("Installed but not running", "iris worker install")
+	}
+	return r.warn("Not installed, the queue only runs while Iris is open", "iris worker install")
+}
+
+func (d *Doctor) Queue(context.Context) Result {
+	r := Result{Check: "queue", State: OK}
+	q, err := queue.Open()
+	if err != nil {
+		return r.fail(err.Error(), "")
+	}
+	items, err := q.Items()
+	if err != nil {
+		return r.fail(err.Error(), "")
+	}
+	bad := 0
+	for _, it := range items {
+		if it.State == queue.Failed {
+			bad++
+		}
+	}
+	r.Detail = fmt.Sprintf("%d in the queue", len(items))
+	if bad > 0 {
+		return r.warn(fmt.Sprintf("%d in the queue, %d failed", len(items), bad), "iris queue")
+	}
+	return r
+}
+
+func (d *Doctor) connection() string {
+	if d.Cfg.Proxy != "" {
+		return "Check your connection and proxy"
+	}
+	return "Check your connection"
+}
+
+func (r Result) fail(detail, fix string) Result {
+	r.State, r.Detail, r.Fix = Fail, detail, fix
+	return r
+}
+
+func (r Result) warn(detail, fix string) Result {
+	r.State, r.Detail, r.Fix = Warn, detail, fix
+	return r
+}

@@ -9,10 +9,12 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 
 	"github.com/caelen-cater/iris/internal/config"
+	"github.com/caelen-cater/iris/internal/doctor"
 	"github.com/caelen-cater/iris/internal/job"
 )
 
@@ -38,6 +40,20 @@ func newEnv(t *testing.T) env {
 			w.Write([]byte(`{"results":[{"id":1,"media_type":"movie","title":"Film 1","release_date":"1960-01-01"},{"id":5,"media_type":"person"}]}`))
 		case "/realdebrid=SECRETKEY/stream/movie/tt1.json":
 			w.Write([]byte(`{"streams":[{"name":"720p","url":"` + s.URL + `/file"}]}`))
+		case "/3/configuration":
+			if r.URL.Query().Get("api_key") != "tok" {
+				w.WriteHeader(401)
+			}
+			w.Write([]byte(`{}`))
+		case "/rd/user":
+			switch r.Header.Get("Authorization") {
+			case "Bearer SECRETKEY":
+				w.Write([]byte(`{"type":"premium","premium":8640000}`))
+			case "Bearer ENDED":
+				w.Write([]byte(`{"type":"free","premium":0}`))
+			default:
+				w.WriteHeader(401)
+			}
 		case "/file":
 			w.Header().Set("Content-Type", "video/mp4")
 			w.Write(video)
@@ -49,9 +65,17 @@ func newEnv(t *testing.T) env {
 	return env{t, t.TempDir(), s.URL}
 }
 
-func (e env) run(args ...string) (int, string, string) {
+func (e env) run(args ...string) (int, string, string) { return e.typed("", args...) }
+
+func (e env) typed(in string, args ...string) (int, string, string) {
 	var out, errOut bytes.Buffer
-	a := &app{out: &out, install: func() error { return nil }, newRunner: func(c config.Config, on func(job.Event)) (*job.Runner, error) {
+	a := &app{in: strings.NewReader(in), out: &out, install: func() error { return nil }, newDoctor: func(c config.Config) (*doctor.Doctor, error) {
+		d, err := doctor.New(c)
+		if err == nil {
+			d.TMDB, d.RD = e.url+"/3", e.url+"/rd"
+		}
+		return d, err
+	}, newRunner: func(c config.Config, on func(job.Event)) (*job.Runner, error) {
 		r, err := job.New(c, on)
 		if err == nil {
 			r.TMDB.Base = e.url + "/3"
@@ -160,6 +184,59 @@ func TestJSONErrors(t *testing.T) {
 	}
 	if err := json.Unmarshal([]byte(errOut), &v); err != nil || code != 2 || v.Code != 2 || v.Reason == "" {
 		t.Errorf("%d %s", code, errOut)
+	}
+}
+
+func TestSetup(t *testing.T) {
+	e := newEnv(t)
+	t.Setenv("HOME", t.TempDir())
+	t.Setenv("XDG_CONFIG_HOME", "")
+	// Get the token wrong once and give a bad URL
+	in := strings.Join([]string{"wrong", "n", "tok", "SECRETKEY", "nonsense", e.url, e.dir, "klingon", "en, ja", "", "y"}, "\n") + "\n"
+	code, out, errOut := e.typed(in, "setup")
+	c, err := config.Load()
+	if code != 0 || err != nil || c.TMDBToken != "tok" || c.RDKey != "SECRETKEY" || c.ServiceURL != e.url || c.DownloadDir != e.dir || c.Audio != "en, ja" {
+		t.Errorf("%d %+v %v\n%s%s", code, c, err, out, errOut)
+	}
+	if !strings.Contains(out, "TMDB rejected") || strings.Contains(out, "SECRETKEY") {
+		t.Error(out)
+	}
+	// Enter keeps everything
+	if code, out, _ := e.typed("\n\n\n\n\n\n\n", "setup"); code != 0 {
+		t.Error(out)
+	}
+	if again, _ := config.Load(); !reflect.DeepEqual(again, c) {
+		t.Errorf("changed to %+v", again)
+	}
+	if code, _, _ := e.typed("", "setup"); code != 2 {
+		t.Errorf("no input gave %d", code)
+	}
+}
+
+func TestDoctor(t *testing.T) {
+	e := newEnv(t)
+	t.Setenv("HOME", t.TempDir())
+	t.Setenv("XDG_CONFIG_HOME", "")
+	if code, out, _ := e.run("doctor"); code != 1 || !strings.Contains(out, "iris setup") {
+		t.Errorf("no config: %d\n%s", code, out)
+	}
+	e.configure()
+	code, out, _ := e.run("doctor")
+	if code != 0 || !strings.Contains(out, "Subscription runs until") || strings.Contains(out, "SECRETKEY") {
+		t.Errorf("%d\n%s", code, out)
+	}
+	for k, want := range map[string]string{"ENDED": "Subscription has ended", "bad": "Key rejected"} {
+		e.run("config", "set", "rd_key", k)
+		if code, out, _ := e.run("doctor"); code != 1 || !strings.Contains(out, want) {
+			t.Errorf("%s: %d\n%s", k, code, out)
+		}
+	}
+	_, out, _ = e.run("doctor", "--json")
+	for l := range strings.Lines(out) {
+		var r doctor.Result
+		if err := json.Unmarshal([]byte(l), &r); err != nil || r.Check == "" || r.State == "" {
+			t.Errorf("%s %v", l, err)
+		}
 	}
 }
 
