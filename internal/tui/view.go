@@ -1,0 +1,223 @@
+package tui
+
+import (
+	"fmt"
+	"path/filepath"
+	"strings"
+
+	tea "charm.land/bubbletea/v2"
+	"charm.land/lipgloss/v2"
+
+	"github.com/caelen-cater/iris/internal/format"
+	"github.com/caelen-cater/iris/internal/job"
+	"github.com/caelen-cater/iris/internal/worker"
+)
+
+var logo = []string{
+	"██            ██          ",
+	"                          ",
+	"██  ██▄████▄  ██  ▄██████▄",
+	"██  ███▀  ▀▀  ██  ██▄▄▄▄  ",
+	"██  ██        ██    ▀▀▀▀██",
+	"██  ██        ██  ▀██████▀",
+}
+
+var (
+	accent = lipgloss.Color("#A78BFA")
+	shades = lipgloss.Blend1D(len(logo), lipgloss.Color("#C4B5FD"), lipgloss.Color("#8B5CF6"), lipgloss.Color("#4F46E5"))
+
+	bold   = lipgloss.NewStyle().Bold(true)
+	bright = lipgloss.NewStyle().Foreground(accent)
+	strong = lipgloss.NewStyle().Foreground(accent).Bold(true)
+	dim    = lipgloss.NewStyle().Foreground(lipgloss.Color("#7C8594"))
+	good   = lipgloss.NewStyle().Foreground(lipgloss.Color("#34D399"))
+	wrong  = lipgloss.NewStyle().Foreground(lipgloss.Color("#F87171"))
+)
+
+func (m *model) View() tea.View {
+	v := tea.NewView(m.render())
+	v.AltScreen = true
+	v.WindowTitle = "Iris"
+	return v
+}
+
+func (m *model) render() string {
+	if m.w < 20 || m.h < 8 {
+		return "Iris needs a bigger window"
+	}
+	top, bottom := m.header(), m.footer()
+	live := m.downloads()
+	room := m.h - len(top) - len(bottom) - len(live)
+	// Hide progress before the menu on small screens
+	if room < 3 {
+		live, room = nil, m.h-len(top)-len(bottom)
+	}
+	body := append(m.list(room), live...)
+	for len(top)+len(body)+len(bottom) < m.h {
+		body = append(body, "")
+	}
+	lines := append(append(top, body...), bottom...)
+	cut := lipgloss.NewStyle().MaxWidth(m.w)
+	for i, l := range lines {
+		lines[i] = cut.Render(l)
+	}
+	return strings.Join(lines[:min(len(lines), m.h)], "\n")
+}
+
+func (m *model) header() []string {
+	name := bold.Render("Iris") + "  " + dim.Render(m.version)
+	if m.h < 22 || m.w < 60 {
+		return []string{" " + strong.Render("iris") + "  " + dim.Render(m.version) + "  " + m.status(), ""}
+	}
+	out := []string{""}
+	for i, l := range logo {
+		l = "  " + lipgloss.NewStyle().Foreground(shades[i]).Render(l) + "   "
+		switch i {
+		case len(logo) - 2:
+			l += name
+		case len(logo) - 1:
+			l += m.status()
+		}
+		out = append(out, l)
+	}
+	return append(out, "")
+}
+
+func (m *model) status() string {
+	switch {
+	case len(m.cfg.Missing()) > 0:
+		return dim.Render("● Not set up yet")
+	case m.up && m.state.Problem != "":
+		return wrong.Render("● " + m.state.Problem)
+	case m.up && !m.mine:
+		return good.Render("●") + dim.Render(" Background worker running")
+	case len(m.state.Active) > 0:
+		return good.Render("●") + dim.Render(" Downloading while Iris is open")
+	case m.up:
+		return good.Render("●") + dim.Render(" Ready")
+	}
+	return dim.Render("● Starting")
+}
+
+func (m *model) list(room int) []string {
+	var out []string
+	if t := m.title(); t != "" {
+		out = append(out, "  "+dim.Render(t), "")
+		room -= 2
+	}
+	rows := m.rows()
+	if len(rows) == 0 {
+		return append(out, "    "+dim.Render(m.empty()))
+	}
+	room = max(room-1, 1)
+	from := max(0, min(m.cur-room/2, len(rows)-room))
+	wide := 0
+	for _, r := range rows {
+		wide = max(wide, lipgloss.Width(r.title))
+	}
+	wide = min(wide, m.w/2)
+	for i := from; i < min(from+room, len(rows)); i++ {
+		r := rows[i]
+		mark, style := "    ", lipgloss.NewStyle()
+		if i == m.cur && m.ask == nil {
+			mark, style = "  "+strong.Render("❯")+" ", strong
+		}
+		title := lipgloss.NewStyle().Width(wide).MaxWidth(wide).MaxHeight(1).Render(style.Render(r.title))
+		detail := dim.Render(r.detail)
+		if r.bad {
+			detail = wrong.Render(r.detail)
+		}
+		out = append(out, mark+title+"   "+detail)
+	}
+	return out
+}
+
+func (m *model) downloads() []string {
+	if !m.up || len(m.state.Active) == 0 {
+		return nil
+	}
+	out := []string{""}
+	for _, a := range m.state.Active {
+		out = append(out, "    "+m.progress(a))
+	}
+	for _, a := range m.state.Active {
+		if a.File != "" {
+			out = append(out, "    "+dim.Render("Watch them early in "+filepath.Dir(a.File)))
+			break
+		}
+	}
+	return append(out, "")
+}
+
+func (m *model) progress(a worker.Active) string {
+	const width = 24
+	name := lipgloss.NewStyle().Width(min(40, m.w/3)).MaxHeight(1).Render(short(a.Label, min(40, m.w/3)))
+	switch a.Status {
+	case job.Starting:
+		return name + "  " + dim.Render("Looking for it")
+	case job.Waiting:
+		return name + "  " + wrong.Render("Connection lost, trying again")
+	}
+	bar, text := dim.Render(strings.Repeat("─", width)), format.Size(a.Done)
+	if a.Total > 0 {
+		n := int(a.Done * width / a.Total)
+		bar = bright.Render(strings.Repeat("━", n)) + dim.Render(strings.Repeat("─", width-n))
+		text = fmt.Sprintf("%3d%% of %s", a.Done*100/a.Total, format.Size(a.Total))
+	}
+	if s := m.speeds[a.Label].rate; s > 0 {
+		text += "  " + format.Size(s) + "/s"
+		if a.Total > a.Done {
+			text += "  " + format.Span((a.Total-a.Done)/s) + " left"
+		}
+	}
+	if a.Status == job.Uploading {
+		text += "  uploading"
+	} else if a.Quality != "" {
+		text += "  " + a.Quality
+	}
+	return name + "  " + bar + "  " + dim.Render(text)
+}
+
+func short(s string, n int) string {
+	if lipgloss.Width(s) <= n {
+		return s
+	}
+	r := []rune(s)
+	for len(r) > 0 && lipgloss.Width(string(r)) > n-1 {
+		r = r[:len(r)-1]
+	}
+	return string(r) + "…"
+}
+
+func (m *model) footer() []string {
+	note := ""
+	switch {
+	case m.busy != "":
+		note = "  " + bright.Render(m.busy)
+	case m.note != "" && m.bad:
+		note = "  " + wrong.Render(m.note)
+	case m.note != "":
+		note = "  " + good.Render(m.note)
+	}
+	out := []string{note}
+	if m.ask != nil {
+		out = append(out, "  "+strong.Render(m.ask.label))
+	}
+	m.in.SetWidth(max(m.w-9, 5))
+	box := lipgloss.NewStyle().Border(lipgloss.RoundedBorder()).BorderForeground(lipgloss.Color("#4B5563")).Width(m.w-2).Padding(0, 1)
+	for _, l := range strings.Split(box.Render(bright.Render("› ")+m.in.View()), "\n") {
+		out = append(out, " "+l)
+	}
+	keys := [][2]string{{"↑↓", "choose"}, {"Enter", "select"}, {"/", "commands"}, {"Ctrl+C", "leave"}}
+	switch {
+	case m.ask != nil:
+		keys = [][2]string{{"Enter", "save"}, {"Esc", "cancel"}}
+	case m.at != home || m.in.Value() != "":
+		keys = [][2]string{{"↑↓", "choose"}, {"Enter", "select"}, {"Esc", "back"}, {"Ctrl+C", "leave"}}
+	}
+	hint := " "
+	for _, k := range keys {
+		hint += " " + bold.Render(k[0]) + " " + dim.Render(k[1]) + "  "
+	}
+	return append(out, hint)
+}

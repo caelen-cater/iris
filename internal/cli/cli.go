@@ -26,6 +26,7 @@ import (
 	"github.com/caelen-cater/iris/internal/queue"
 	"github.com/caelen-cater/iris/internal/service"
 	"github.com/caelen-cater/iris/internal/tmdb"
+	"github.com/caelen-cater/iris/internal/tui"
 	"github.com/caelen-cater/iris/internal/worker"
 )
 
@@ -117,7 +118,18 @@ func (a *app) root(version string) *cobra.Command {
 		SilenceErrors: true,
 		SilenceUsage:  true,
 		Args:          cobra.NoArgs,
-		RunE:          func(c *cobra.Command, _ []string) error { return c.Help() },
+		RunE: func(c *cobra.Command, _ []string) error {
+			if a.out == os.Stdout && term.IsTerminal(int(os.Stdout.Fd())) && term.IsTerminal(int(os.Stdin.Fd())) {
+				if c.Flags().Changed("debug") {
+					return setup{errors.New("--debug needs a command, like: iris doctor --debug")}
+				}
+				if _, err := a.load(); err != nil {
+					return err
+				}
+				return tui.Run(c.Context(), version)
+			}
+			return c.Help()
+		},
 	}
 	root.PersistentFlags().BoolVar(&a.json, "json", false, "one JSON object per line")
 	root.AddCommand(a.setup(), a.doctor(), a.search(), a.get(), a.add(), a.queue(), a.missing(), a.check(), a.config(), a.worker())

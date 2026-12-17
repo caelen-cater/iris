@@ -1,0 +1,730 @@
+package tui
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"path/filepath"
+	"slices"
+	"strconv"
+	"strings"
+	"sync"
+	"time"
+
+	"charm.land/bubbles/v2/textinput"
+	tea "charm.land/bubbletea/v2"
+
+	"github.com/caelen-cater/iris/internal/config"
+	"github.com/caelen-cater/iris/internal/doctor"
+	"github.com/caelen-cater/iris/internal/job"
+	"github.com/caelen-cater/iris/internal/queue"
+	"github.com/caelen-cater/iris/internal/service"
+	"github.com/caelen-cater/iris/internal/tmdb"
+	"github.com/caelen-cater/iris/internal/worker"
+)
+
+type screen int
+
+const (
+	home screen = iota
+	results
+	queued
+	item
+	settings
+	damaged
+	health
+)
+
+type row struct {
+	title, detail string
+	bad           bool
+	act           func() tea.Cmd
+}
+
+type prompt struct {
+	label string
+	done  func(string) tea.Cmd
+}
+
+type speed struct {
+	at   time.Time
+	done int64
+	rate int64
+}
+
+type model struct {
+	ctx     context.Context
+	version string
+	w, h    int
+
+	cfg       config.Config
+	q         queue.Queue
+	newRunner func(config.Config, func(job.Event)) (*job.Runner, error)
+	newDoctor func(config.Config) (*doctor.Doctor, error)
+
+	at        screen
+	cur       int
+	in        textinput.Model
+	ask       *prompt
+	note      string
+	bad       bool
+	busy      string
+	found     []tmdb.Media
+	broken    []job.Damaged
+	results   []doctor.Result
+	picked    int
+	items     []queue.Item
+	installed bool
+
+	// Worker running inside this window, unless one is installed
+	mine   bool
+	stop   context.CancelFunc
+	wg     sync.WaitGroup
+	state  worker.State
+	up     bool
+	speeds map[string]speed
+}
+
+type (
+	tickMsg   struct{}
+	workerMsg struct{ err error }
+	foundMsg  struct {
+		ms  []tmdb.Media
+		err error
+	}
+	showMsg struct {
+		m   tmdb.Media
+		err error
+	}
+	brokenMsg struct {
+		ds  []job.Damaged
+		err error
+	}
+	healthMsg []doctor.Result
+	doneMsg   struct {
+		note string
+		err  error
+	}
+)
+
+func Run(ctx context.Context, version string) error {
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	m, err := newModel(ctx, version, job.New)
+	if err != nil {
+		return err
+	}
+	_, err = tea.NewProgram(m, tea.WithContext(ctx)).Run()
+	// Let running downloads save their place
+	cancel()
+	m.wg.Wait()
+	if errors.Is(err, tea.ErrProgramKilled) || errors.Is(err, tea.ErrInterrupted) {
+		return nil
+	}
+	return err
+}
+
+func newModel(ctx context.Context, version string, nr func(config.Config, func(job.Event)) (*job.Runner, error)) (*model, error) {
+	c, err := config.Load()
+	if err != nil {
+		return nil, err
+	}
+	q, err := queue.Open()
+	if err != nil {
+		return nil, err
+	}
+	in := textinput.New()
+	in.Prompt = ""
+	in.Focus()
+	m := &model{ctx: ctx, version: version, cfg: c, q: q, newRunner: nr, newDoctor: doctor.New, in: in, speeds: map[string]speed{}, w: 80, h: 24}
+	m.reset()
+	m.refresh()
+	return m, nil
+}
+
+func (m *model) Init() tea.Cmd { return tea.Batch(m.in.Focus(), tick(), m.work()) }
+
+func tick() tea.Cmd {
+	return tea.Tick(500*time.Millisecond, func(time.Time) tea.Msg { return tickMsg{} })
+}
+
+func (m *model) work() tea.Cmd {
+	if service.Installed() || m.ctx.Err() != nil {
+		return nil
+	}
+	ctx, stop := context.WithCancel(m.ctx)
+	m.stop, m.mine = stop, true
+	w := worker.New(m.q, m.cfg.Parallel)
+	w.Runner = func(on func(job.Event)) (*job.Runner, error) {
+		c, err := config.Load()
+		if err != nil {
+			return nil, err
+		}
+		return m.newRunner(c, on)
+	}
+	m.wg.Add(1)
+	return func() tea.Msg {
+		defer m.wg.Done()
+		_, err := w.Run(ctx, false)
+		return workerMsg{err}
+	}
+}
+
+func (m *model) refresh() {
+	if items, err := m.q.Items(); err == nil {
+		m.items = items
+	}
+	m.installed = service.Installed()
+	m.state, m.up = worker.Current()
+	now := time.Now()
+	seen := map[string]speed{}
+	for _, a := range m.state.Active {
+		s, ok := m.speeds[a.Label]
+		if !ok || a.Done < s.done {
+			s = speed{at: now, done: a.Done}
+		} else if gap := now.Sub(s.at); gap > 1500*time.Millisecond {
+			s = speed{now, a.Done, int64(float64(a.Done-s.done) / gap.Seconds())}
+		}
+		seen[a.Label] = s
+	}
+	m.speeds = seen
+}
+
+func (m *model) reset() {
+	m.ask = nil
+	m.in.Reset()
+	m.in.EchoMode = textinput.EchoNormal
+	m.in.Placeholder = "Search for a film or show, or type / for commands"
+}
+
+func (m *model) open(s screen) tea.Cmd {
+	m.at, m.cur = s, 0
+	m.reset()
+	return nil
+}
+
+func (m *model) say(s string)   { m.note, m.bad = s, false }
+func (m *model) fail(err error) { m.note, m.bad = err.Error(), true }
+
+func (m *model) prompt(label, value string, secret bool, done func(string) tea.Cmd) {
+	m.reset()
+	m.ask = &prompt{label, done}
+	m.in.Placeholder = ""
+	m.in.SetValue(value)
+	m.in.CursorEnd()
+	if secret {
+		m.in.EchoMode = textinput.EchoPassword
+	}
+}
+
+func (m *model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
+	switch msg := msg.(type) {
+	case tea.WindowSizeMsg:
+		m.w, m.h = msg.Width, msg.Height
+		return m, nil
+	case tickMsg:
+		m.refresh()
+		m.cur = max(0, min(m.cur, len(m.rows())-1))
+		return m, tick()
+	case workerMsg:
+		m.mine = false
+		if m.ctx.Err() != nil {
+			return m, nil
+		}
+		// Take over if the other worker goes away
+		return m, tea.Tick(3*time.Second, func(time.Time) tea.Msg { return retryMsg{} })
+	case retryMsg:
+		if m.mine {
+			return m, nil
+		}
+		return m, m.work()
+	case foundMsg:
+		m.busy = ""
+		if msg.err != nil {
+			m.fail(msg.err)
+			return m, nil
+		}
+		m.found = msg.ms
+		return m, m.open(results)
+	case showMsg:
+		m.busy = ""
+		if msg.err != nil {
+			m.fail(msg.err)
+			return m, nil
+		}
+		m.seasons(msg.m)
+		return m, nil
+	case brokenMsg:
+		m.busy = ""
+		if msg.err != nil {
+			m.fail(msg.err)
+			return m, nil
+		}
+		m.broken = msg.ds
+		if len(msg.ds) == 0 {
+			m.say("No damaged files")
+			return m, nil
+		}
+		return m, m.open(damaged)
+	case healthMsg:
+		m.busy, m.results = "", msg
+		return m, m.open(health)
+	case doneMsg:
+		m.busy = ""
+		m.refresh()
+		if msg.err != nil {
+			m.fail(msg.err)
+		} else {
+			m.say(msg.note)
+		}
+		return m, nil
+	case tea.KeyPressMsg:
+		return m, m.key(msg)
+	}
+	var cmd tea.Cmd
+	m.in, cmd = m.in.Update(msg)
+	return m, cmd
+}
+
+type retryMsg struct{}
+
+func (m *model) key(k tea.KeyPressMsg) tea.Cmd {
+	m.note = ""
+	switch k.String() {
+	case "ctrl+c":
+		return tea.Quit
+	case "esc":
+		if m.ask != nil || m.in.Value() != "" {
+			m.reset()
+			m.cur = 0
+			return nil
+		}
+		if m.at == item {
+			return m.open(queued)
+		}
+		return m.open(home)
+	case "up", "ctrl+p":
+		m.cur = max(m.cur-1, 0)
+		return nil
+	case "down", "ctrl+n":
+		m.cur = max(min(m.cur+1, len(m.rows())-1), 0)
+		return nil
+	case "tab":
+		if rows := m.rows(); m.typing() && m.cur < len(rows) {
+			m.in.SetValue(rows[m.cur].title)
+			m.in.CursorEnd()
+		}
+		return nil
+	case "enter":
+		return m.enter()
+	}
+	before := m.in.Value()
+	var cmd tea.Cmd
+	m.in, cmd = m.in.Update(k)
+	if m.in.Value() != before {
+		m.cur = 0
+	}
+	return cmd
+}
+
+func (m *model) enter() tea.Cmd {
+	v := strings.TrimSpace(m.in.Value())
+	if m.ask != nil {
+		return m.ask.done(v)
+	}
+	if v != "" && !m.typing() {
+		return m.search(v)
+	}
+	rows := m.rows()
+	if m.cur >= len(rows) || rows[m.cur].act == nil {
+		return nil
+	}
+	if m.typing() {
+		m.reset()
+	}
+	return rows[m.cur].act()
+}
+
+// Typing a command
+func (m *model) typing() bool { return m.ask == nil && strings.HasPrefix(m.in.Value(), "/") }
+
+func (m *model) commands() []row {
+	all := []row{
+		{title: "/queue", detail: "See what's waiting", act: func() tea.Cmd { return m.open(queued) }},
+		{title: "/missing", detail: "Fill gaps in the shows you have", act: m.fillGaps},
+		{title: "/check", detail: "Look for damaged files", act: m.check},
+		{title: "/doctor", detail: "Test your settings, accounts and worker", act: m.checkUp},
+		{title: "/worker", detail: "Turn the background worker on or off", act: m.toggleWorker},
+		{title: "/settings", detail: "Keys, quality, proxy and folders", act: func() tea.Cmd { return m.open(settings) }},
+		{title: "/home", detail: "Back to the start", act: func() tea.Cmd { return m.open(home) }},
+		{title: "/quit", detail: "Leave Iris", act: func() tea.Cmd { return tea.Quit }},
+	}
+	return slices.DeleteFunc(all, func(r row) bool { return !strings.HasPrefix(r.title, m.in.Value()) })
+}
+
+func (m *model) title() string {
+	if m.typing() {
+		return ""
+	}
+	return map[screen]string{results: "Results", queued: "Queue", settings: "Settings", damaged: "Damaged files", health: "Checks"}[m.at]
+}
+
+func (m *model) empty() string {
+	switch {
+	case m.typing():
+		return "No command like that"
+	case m.at == results:
+		return "Nothing found"
+	case m.at == queued:
+		return "Nothing in the queue"
+	}
+	return ""
+}
+
+func (m *model) rows() []row {
+	if m.typing() {
+		return m.commands()
+	}
+	var out []row
+	switch m.at {
+	case home:
+		if len(m.cfg.Missing()) > 0 {
+			return []row{
+				{title: "Set up Iris", detail: "TMDB, Real-Debrid and your service", act: m.setUp},
+				{title: "All settings", act: func() tea.Cmd { return m.open(settings) }},
+			}
+		}
+		bg := "Off, downloads only run while Iris is open"
+		if m.installed {
+			bg = "On, downloads run on their own"
+		}
+		out = []row{
+			{title: "Queue", detail: m.counts(), act: func() tea.Cmd { return m.open(queued) }},
+			{title: "Fill missing episodes", detail: "For every show you have", act: m.fillGaps},
+			{title: "Check for damaged files", detail: m.cfg.DownloadDir, act: m.check},
+			{title: "Background worker", detail: bg, act: m.toggleWorker},
+			{title: "Settings", detail: "Keys, quality, proxy and folders", act: func() tea.Cmd { return m.open(settings) }},
+		}
+	case results:
+		for _, x := range m.found {
+			kind := "Film"
+			if x.Kind == tmdb.TV {
+				kind = "Show"
+			}
+			out = append(out, row{title: x.Name(), detail: kind, act: func() tea.Cmd { return m.choose(x) }})
+		}
+	case queued:
+		for _, it := range m.items {
+			r := row{title: it.Title, detail: describe(it), bad: it.Error != "" && it.State != queue.Running}
+			r.act = func() tea.Cmd {
+				m.picked = it.ID
+				return m.open(item)
+			}
+			out = append(out, r)
+		}
+	case item:
+		i := slices.IndexFunc(m.items, func(it queue.Item) bool { return it.ID == m.picked })
+		if i < 0 {
+			return []row{{title: "Finished", detail: "Back to the queue", act: func() tea.Cmd { return m.open(queued) }}}
+		}
+		it := m.items[i]
+		act := func(note string, fn func(int) error) func() tea.Cmd {
+			return func() tea.Cmd {
+				if err := fn(it.ID); err != nil {
+					m.fail(err)
+					return nil
+				}
+				m.say(note + " " + it.Title)
+				m.refresh()
+				return m.open(queued)
+			}
+		}
+		return []row{
+			{title: "Try again now", detail: it.Title, act: act("Trying again:", m.q.Retry)},
+			{title: "Remove", detail: "Files already downloaded stay", act: act("Removed", m.q.Remove)},
+			{title: "Back", act: func() tea.Cmd { return m.open(queued) }},
+		}
+	case settings:
+		for _, f := range config.Fields {
+			v := f.Show(m.cfg)
+			if v == "" {
+				v = "Not set"
+			}
+			out = append(out, row{title: f.Key, detail: v, act: func() tea.Cmd { m.edit(f, func() tea.Cmd { return nil }); return nil }})
+		}
+	case health:
+		for _, r := range m.results {
+			d := r.Detail
+			if r.Fix != "" {
+				d += ". Fix: " + r.Fix
+			}
+			out = append(out, row{title: r.Check, detail: d, bad: r.State == doctor.Fail})
+		}
+	case damaged:
+		out = append(out, row{title: "Replace them all", detail: "Old files stay until the new ones are complete", act: func() tea.Cmd { return m.repair(m.broken) }})
+		for _, d := range m.broken {
+			out = append(out, row{title: filepath.Base(d.Path), detail: d.Why.Error(), bad: true, act: func() tea.Cmd { return m.repair([]job.Damaged{d}) }})
+		}
+	}
+	return out
+}
+
+func (m *model) counts() string {
+	n := map[queue.State]int{}
+	for _, it := range m.items {
+		n[it.State]++
+	}
+	var out []string
+	for _, s := range []struct {
+		state queue.State
+		word  string
+	}{{queue.Running, "downloading"}, {queue.Waiting, "waiting"}, {queue.Failed, "failed"}} {
+		if n[s.state] > 0 {
+			out = append(out, strconv.Itoa(n[s.state])+" "+s.word)
+		}
+	}
+	if len(out) == 0 {
+		return "Empty"
+	}
+	return strings.Join(out, ", ")
+}
+
+func describe(it queue.Item) string {
+	d := map[queue.State]string{queue.Running: "Downloading", queue.Waiting: "Waiting", queue.Failed: "Failed"}[it.State]
+	if it.Seasons != "" {
+		d += ", season " + it.Seasons
+	}
+	if it.Episodes != "" {
+		d += ", episode " + it.Episodes
+	}
+	if it.Error != "" && it.State != queue.Running {
+		d += ", " + it.Error
+		if it.State == queue.Waiting {
+			d += ", next try " + it.RetryAt.Local().Format("15:04")
+		}
+	}
+	return d
+}
+
+func (m *model) setUp() tea.Cmd {
+	miss := m.cfg.Missing()
+	if len(miss) == 0 {
+		m.open(home)
+		return m.checkUp()
+	}
+	f, err := config.FindField(miss[0])
+	if err != nil {
+		m.fail(err)
+		return nil
+	}
+	m.edit(f, m.setUp)
+	return nil
+}
+
+func (m *model) edit(f config.Field, next func() tea.Cmd) {
+	label, value := f.Help, f.Get(m.cfg)
+	if f.Secret && value != "" {
+		label, value = f.Help+", Enter keeps it and - clears it", ""
+	}
+	m.prompt(label, value, f.Secret, func(v string) tea.Cmd {
+		if f.Secret && v == "" {
+			m.reset()
+			return nil
+		}
+		if v == "-" {
+			v = ""
+		}
+		// Reload so changes made elsewhere aren't lost
+		c, err := config.Load()
+		if err == nil {
+			err = f.Set(&c, v)
+		}
+		if err == nil {
+			err = c.Save()
+		}
+		if err != nil {
+			m.fail(err)
+			return nil
+		}
+		m.cfg = c
+		m.reset()
+		m.say("Saved " + f.Key)
+		if f.Key == "parallel" && m.stop != nil {
+			m.stop()
+		}
+		return next()
+	})
+}
+
+func (m *model) runner() *job.Runner {
+	r, err := m.newRunner(m.cfg, nil)
+	if err != nil {
+		m.fail(err)
+		return nil
+	}
+	r.TMDB.Patience = 0
+	return r
+}
+
+func (m *model) search(q string) tea.Cmd {
+	r := m.runner()
+	if r == nil {
+		return nil
+	}
+	m.busy = "Searching"
+	return func() tea.Msg {
+		ms, err := r.TMDB.Search(m.ctx, q)
+		return foundMsg{ms, err}
+	}
+}
+
+func (m *model) choose(x tmdb.Media) tea.Cmd {
+	if x.Kind == tmdb.Movie {
+		m.add(x, queue.Item{})
+		return nil
+	}
+	r := m.runner()
+	if r == nil {
+		return nil
+	}
+	m.busy = "Getting seasons"
+	return func() tea.Msg {
+		full, err := r.TMDB.Get(m.ctx, x.Kind, x.ID)
+		return showMsg{full, err}
+	}
+}
+
+func (m *model) seasons(x tmdb.Media) {
+	last := 0
+	for _, n := range x.Seasons {
+		last = max(last, n)
+	}
+	m.prompt(fmt.Sprintf("Which seasons of %s? 1 to %d, Enter for all", x.Title, last), "", false, func(v string) tea.Cmd {
+		got, err := job.Select("season", v, x.Seasons)
+		if err != nil {
+			m.fail(err)
+			return nil
+		}
+		it := queue.Item{Seasons: v}
+		if v == "" || len(got) != 1 {
+			m.add(x, it)
+			return nil
+		}
+		m.prompt(fmt.Sprintf("Which episodes of season %d? Enter for all", got[0]), "", false, func(e string) tea.Cmd {
+			it.Episodes = e
+			m.add(x, it)
+			return nil
+		})
+		return nil
+	})
+}
+
+func (m *model) add(x tmdb.Media, it queue.Item) {
+	if err := m.put(x, it); err != nil {
+		m.fail(fmt.Errorf("%s is %w", x.Name(), err))
+	} else {
+		m.say("Added " + x.Name())
+	}
+	m.refresh()
+	m.open(home)
+}
+
+func (m *model) put(x tmdb.Media, it queue.Item) error {
+	it.Kind, it.TMDB, it.Title = x.Kind, x.ID, x.Name()
+	_, err := m.q.Add(it)
+	return err
+}
+
+func (m *model) fillGaps() tea.Cmd {
+	r := m.runner()
+	if r == nil {
+		return nil
+	}
+	m.busy = "Looking through your shows"
+	return func() tea.Msg {
+		ids, err := r.Shows()
+		if err != nil {
+			return doneMsg{err: err}
+		}
+		for _, id := range ids {
+			x, err := r.TMDB.Get(m.ctx, tmdb.TV, id)
+			if err != nil {
+				return doneMsg{err: err}
+			}
+			if err := m.put(x, queue.Item{}); err != nil && !errors.Is(err, queue.ErrQueued) {
+				return doneMsg{err: err}
+			}
+		}
+		if len(ids) == 0 {
+			return doneMsg{note: "No shows in your library yet"}
+		}
+		return doneMsg{note: fmt.Sprintf("Filling gaps in %d shows", len(ids))}
+	}
+}
+
+func (m *model) checkUp() tea.Cmd {
+	d, err := m.newDoctor(m.cfg)
+	if err != nil {
+		m.fail(err)
+		return nil
+	}
+	m.busy = "Testing everything"
+	return func() tea.Msg {
+		var rs []doctor.Result
+		d.Run(m.ctx, func(r doctor.Result) { rs = append(rs, r) })
+		return healthMsg(rs)
+	}
+}
+
+func (m *model) check() tea.Cmd {
+	dir := m.cfg.DownloadDir
+	m.busy = "Checking files"
+	return func() tea.Msg {
+		ds, err := job.Check(dir)
+		return brokenMsg{ds, err}
+	}
+}
+
+func (m *model) repair(ds []job.Damaged) tea.Cmd {
+	r := m.runner()
+	if r == nil {
+		return nil
+	}
+	m.busy = fmt.Sprintf("Replacing %d damaged", len(ds))
+	m.open(home)
+	return func() tea.Msg {
+		var errs []error
+		for _, d := range ds {
+			if err := r.Repair(m.ctx, d); err != nil {
+				errs = append(errs, err)
+			}
+		}
+		if len(errs) > 0 {
+			return doneMsg{err: fmt.Errorf("%d of %d couldn't be replaced: %w", len(errs), len(ds), errs[0])}
+		}
+		return doneMsg{note: fmt.Sprintf("Replaced %d", len(ds))}
+	}
+}
+
+func (m *model) toggleWorker() tea.Cmd {
+	if len(m.cfg.Missing()) > 0 {
+		m.fail(errors.New("set up Iris first"))
+		return nil
+	}
+	if m.installed {
+		m.busy = "Turning the worker off"
+		return func() tea.Msg {
+			return doneMsg{"Background worker is off", service.Uninstall()}
+		}
+	}
+	m.busy = "Turning the worker on"
+	stop := m.stop
+	return func() tea.Msg {
+		// Hand the queue over
+		if stop != nil {
+			stop()
+			m.wg.Wait()
+		}
+		return doneMsg{"Background worker is on", service.Install()}
+	}
+}
