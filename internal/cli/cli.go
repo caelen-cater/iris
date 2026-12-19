@@ -23,6 +23,7 @@ import (
 	"github.com/caelen-cater/iris/internal/doctor"
 	"github.com/caelen-cater/iris/internal/job"
 	"github.com/caelen-cater/iris/internal/netx"
+	"github.com/caelen-cater/iris/internal/notice"
 	"github.com/caelen-cater/iris/internal/queue"
 	"github.com/caelen-cater/iris/internal/service"
 	"github.com/caelen-cater/iris/internal/tmdb"
@@ -132,7 +133,7 @@ func (a *app) root(version string) *cobra.Command {
 		},
 	}
 	root.PersistentFlags().BoolVar(&a.json, "json", false, "one JSON object per line")
-	root.AddCommand(a.setup(), a.doctor(), a.search(), a.get(), a.add(), a.queue(), a.missing(), a.check(), a.config(), a.worker())
+	root.AddCommand(a.setup(), a.doctor(), a.search(), a.get(), a.add(), a.queue(), a.missing(), a.check(), a.notices(), a.config(), a.worker())
 	return root
 }
 
@@ -554,6 +555,43 @@ func (a *app) check() *cobra.Command {
 		},
 	}
 	c.Flags().BoolVar(&fix, "fix", false, "download damaged files again, the old one stays until the new one is complete")
+	return c
+}
+
+func (a *app) notices() *cobra.Command {
+	c := &cobra.Command{Use: "notices", Short: "Show message clips the service sent instead of a video", Args: cobra.NoArgs,
+		RunE: func(*cobra.Command, []string) error {
+			ns, err := notice.List()
+			if err != nil {
+				return err
+			}
+			rows := [][]string{{"HASH", "MEANS", "SECONDS", "SENT FOR"}}
+			for _, n := range ns {
+				if a.json {
+					a.object(n)
+				}
+				rows = append(rows, []string{n.Hash[:12], string(n.Kind), strconv.Itoa(n.Seconds), n.For})
+			}
+			switch {
+			case a.json:
+			case len(ns) == 0:
+				fmt.Fprintln(a.out, "none seen yet")
+			default:
+				a.table(rows)
+			}
+			return nil
+		}}
+	c.AddCommand(&cobra.Command{
+		Use: "set <hash> pending|account|removed", Short: "Say what a clip means", Args: cobra.ExactArgs(2),
+		RunE: func(_ *cobra.Command, args []string) error {
+			n, err := notice.Set(args[0], notice.Kind(args[1]))
+			if err != nil {
+				return setup{err}
+			}
+			fmt.Fprintf(a.out, "%s means %s\n", n.Hash[:12], n.Kind)
+			return nil
+		},
+	})
 	return c
 }
 

@@ -21,6 +21,7 @@ import (
 	"github.com/caelen-cater/iris/internal/lang"
 	"github.com/caelen-cater/iris/internal/library"
 	"github.com/caelen-cater/iris/internal/netx"
+	"github.com/caelen-cater/iris/internal/notice"
 	"github.com/caelen-cater/iris/internal/remote"
 	"github.com/caelen-cater/iris/internal/source"
 	"github.com/caelen-cater/iris/internal/throttle"
@@ -29,8 +30,13 @@ import (
 )
 
 var (
-	ErrBusy = errors.New("already being downloaded")
+	ErrBusy    = errors.New("already being downloaded")
+	ErrPending = errors.New("Real-Debrid is still getting this one")
+	ErrAccount = errors.New("Real-Debrid refused your account, check your key and subscription")
 )
+
+// Debrid messages are smaller than this
+const clip = 30 << 20
 
 type Request struct {
 	Kind     tmdb.Kind
@@ -80,7 +86,7 @@ type Runner struct {
 	Source source.Client
 	Get    download.Getter
 	Slots  *Slots
-	// Gap between checks and total time for files another program has open
+	// Gap between checks and total time for files Real-Debrid is still getting
 	PendingGap, PendingFor time.Duration
 	On                     func(Event)
 }
@@ -189,6 +195,8 @@ func (r *Runner) Run(ctx context.Context, q Request) error {
 		return r.plan(ctx, s, m, todo, want)
 	}
 	errs := make([]error, len(todo))
+	ctx, halt := context.WithCancelCause(ctx)
+	defer halt(nil)
 	try := func(i int, first bool) (fetched bool) {
 		t := todo[i]
 		fetched, err := r.one(ctx, s, m, t, want, first)
@@ -201,8 +209,10 @@ func (r *Runner) Run(ctx context.Context, q Request) error {
 			errs[i] = fmt.Errorf("%s: %w", t.label, err)
 		}
 		switch {
+		case errors.Is(err, ErrAccount):
+			halt(ErrAccount)
 		case errors.Is(err, download.ErrOpen) && errors.Is(before, download.ErrOpen):
-		case errors.Is(err, download.ErrOpen):
+		case errors.Is(err, ErrPending), errors.Is(err, download.ErrOpen):
 			r.On(Event{Status: Waiting, Label: t.label, Note: err.Error()})
 		case err != nil:
 			r.On(Event{Status: Broken, Label: t.label, Note: err.Error()})
@@ -231,11 +241,11 @@ func (r *Runner) Run(ctx context.Context, q Request) error {
 	}
 	r.pool(ctx, rest, func(i int) { try(i, false) })
 
-	// Check back on files another program has open
+	// Check back on files Real-Debrid is still getting or another program has open
 	for start := time.Now(); ; {
 		var later []int
 		for i, err := range errs {
-			if errors.Is(err, download.ErrOpen) {
+			if errors.Is(err, ErrPending) || errors.Is(err, download.ErrOpen) {
 				later = append(later, i)
 			}
 		}
@@ -256,7 +266,7 @@ func (r *Runner) Run(ctx context.Context, q Request) error {
 		r.tidy(todo)
 	}
 	if ctx.Err() != nil {
-		return ctx.Err()
+		return context.Cause(ctx)
 	}
 	var bad []error
 	for _, err := range errs {
@@ -467,8 +477,8 @@ func (r *Runner) fetch(ctx context.Context, m tmdb.Media, t target, want source.
 	file, ok := download.Finished(work, request)
 	if !ok {
 		r.On(Event{Status: Starting, Label: t.label, Total: -1})
-		err = r.streams(ctx, m, t, want, download.Unfinished(work, request), func(st source.Stream) (err error) {
-			file, err = r.stream(ctx, st, t, work, request)
+		err = r.streams(ctx, m, t, want, download.Unfinished(work, request), func(st source.Stream, runtime time.Duration) (err error) {
+			file, err = r.stream(ctx, st, t, work, request, runtime)
 			return err
 		})
 		if err != nil {
@@ -486,12 +496,14 @@ func (r *Runner) fetch(ctx context.Context, m tmdb.Media, t target, want source.
 func name(st source.Stream) string { return st.Name + "\n" + st.Title }
 
 // Try streams in order until one works
-func (r *Runner) streams(ctx context.Context, m tmdb.Media, t target, want source.Prefs, last string, fn func(source.Stream) error) error {
+func (r *Runner) streams(ctx context.Context, m tmdb.Media, t target, want source.Prefs, last string, fn func(source.Stream, time.Duration) error) error {
 	var ss []source.Stream
 	var err error
+	minutes := m.Minutes
 	if t.ep == nil {
 		ss, err = r.Source.Movie(ctx, m.IMDB)
 	} else {
+		minutes = t.ep.Minutes
 		ss, err = r.Source.Episode(ctx, m.IMDB, t.ep.Season, t.ep.Number)
 	}
 	if err != nil {
@@ -507,8 +519,9 @@ func (r *Runner) streams(ctx context.Context, m tmdb.Media, t target, want sourc
 		ranked = slices.Insert(slices.Delete(ranked, i, i+1), 0, st)
 	}
 	for _, st := range ranked[:min(len(ranked), 8)] {
-		err = fn(st)
-		if err == nil || ctx.Err() != nil || errors.Is(err, download.ErrStalled) || netx.Offline(err) {
+		err = fn(st, time.Duration(minutes)*time.Minute)
+		if err == nil || ctx.Err() != nil || errors.Is(err, ErrPending) || errors.Is(err, ErrAccount) ||
+			errors.Is(err, download.ErrStalled) || netx.Offline(err) {
 			return err
 		}
 	}
@@ -568,10 +581,23 @@ func (r *Runner) look(ctx context.Context, s store, m tmdb.Media, t target, want
 		return Event{Status: Planned, Label: t.label, Note: to, Total: st.Size()}, err
 	}
 	var e Event
-	err := r.streams(ctx, m, t, want, "", func(st source.Stream) error {
+	err := r.streams(ctx, m, t, want, "", func(st source.Stream, runtime time.Duration) error {
 		in, err := r.Get.Probe(ctx, st.URL)
 		if err != nil {
 			return err
+		}
+		// Fetch small files to a temporary folder in case they're debrid messages
+		if in.Size >= 0 && in.Size < clip {
+			tmp, err := os.MkdirTemp("", "iris-")
+			if err != nil {
+				return err
+			}
+			defer os.RemoveAll(tmp)
+			quiet := *r
+			quiet.On = func(Event) {}
+			if _, err := quiet.stream(ctx, st, t, filepath.Join(tmp, "clip"), "", runtime); err != nil {
+				return err
+			}
 		}
 		to := t.out
 		if to == "" {
@@ -588,14 +614,16 @@ func (r *Runner) look(ctx context.Context, s store, m tmdb.Media, t target, want
 	return e, err
 }
 
-func (r *Runner) stream(ctx context.Context, st source.Stream, t target, base, request string) (string, error) {
+func (r *Runner) stream(ctx context.Context, st source.Stream, t target, base, request string, runtime time.Duration) (string, error) {
 	e := Event{Label: t.label, Total: -1}
 	if h := st.Height(); h > 0 {
 		e.Quality = fmt.Sprintf("%dp", h)
 	}
+	from := ""
 	return r.Get.Fetch(ctx, st.URL, base, download.Options{
 		For:    request,
 		Stream: name(st),
+		Named:  func(n string) { from = n },
 		Progress: func(file string, d, n int64) {
 			e.Status, e.Note, e.File, e.Done, e.Total = Fetching, "", file, d, n
 			r.On(e)
@@ -603,6 +631,21 @@ func (r *Runner) stream(ctx context.Context, st source.Stream, t target, base, r
 		Waiting: func(err error) {
 			e.Status, e.Note = Waiting, err.Error()
 			r.On(e)
+		},
+		Check: func(file string) error {
+			n, ok, err := notice.Identify(file, from, t.label, runtime)
+			if err != nil || !ok {
+				return err
+			}
+			switch n.Kind {
+			case notice.Pending:
+				return ErrPending
+			case notice.Account:
+				return ErrAccount
+			case notice.Removed:
+				return source.ErrNone
+			}
+			return fmt.Errorf("the service sent a %d second message instead, see iris notices", n.Seconds)
 		},
 	})
 }

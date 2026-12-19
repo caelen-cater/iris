@@ -98,3 +98,18 @@ func TestVerify(t *testing.T) {
 		t.Error("empty file passed")
 	}
 }
+
+func TestDuration(t *testing.T) {
+	if _, err := exec.LookPath("ffmpeg"); err != nil {
+		t.Skip("needs ffmpeg")
+	}
+	for _, ext := range []string{".mkv", ".mp4"} {
+		p := filepath.Join(t.TempDir(), "a"+ext)
+		if out, err := exec.Command("ffmpeg", "-v", "error", "-f", "lavfi", "-i", "color=d=30:s=64x64:r=5", p).CombinedOutput(); err != nil {
+			t.Fatalf("%s", out)
+		}
+		if d := Duration(p).Seconds(); d < 29.5 || d > 30.5 {
+			t.Errorf("%s is %v seconds", ext, d)
+		}
+	}
+}

@@ -15,6 +15,7 @@ import (
 	"github.com/caelen-cater/iris/internal/config"
 	"github.com/caelen-cater/iris/internal/format"
 	"github.com/caelen-cater/iris/internal/netx"
+	"github.com/caelen-cater/iris/internal/notice"
 	"github.com/caelen-cater/iris/internal/queue"
 	"github.com/caelen-cater/iris/internal/remote"
 	"github.com/caelen-cater/iris/internal/service"
@@ -59,7 +60,7 @@ func (d *Doctor) Run(ctx context.Context, emit func(Result)) (failed int) {
 	if d.Cfg.SFTP.Host != "" {
 		checks = append(checks, d.SFTP)
 	}
-	checks = append(checks, d.Worker, d.Queue)
+	checks = append(checks, d.Worker, d.Queue, d.Notices)
 	for _, c := range checks {
 		if ctx.Err() != nil {
 			return failed
@@ -281,6 +282,24 @@ func (d *Doctor) Queue(context.Context) Result {
 	r.Detail = fmt.Sprintf("%d in the queue", len(items))
 	if bad > 0 {
 		return r.warn(fmt.Sprintf("%d in the queue, %d failed", len(items), bad), "iris queue")
+	}
+	return r
+}
+
+func (d *Doctor) Notices(context.Context) Result {
+	r := Result{Check: "notices", State: OK, Detail: "No unknown message clips"}
+	ns, err := notice.List()
+	if err != nil {
+		return r.fail(err.Error(), "")
+	}
+	n := 0
+	for _, x := range ns {
+		if x.Kind == notice.Unknown {
+			n++
+		}
+	}
+	if n > 0 {
+		return r.warn(fmt.Sprintf("%d message clips Iris doesn't recognise", n), "iris notices")
 	}
 	return r
 }
