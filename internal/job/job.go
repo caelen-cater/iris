@@ -38,6 +38,8 @@ type Request struct {
 	Seasons  string
 	Episodes string
 	Quality  string
+	// Look everything up but save nothing
+	DryRun bool
 	// Exact path for a single file
 	Output string
 }
@@ -52,10 +54,11 @@ const (
 	Saved
 	Skipped
 	Broken
+	Planned
 )
 
 func (s Status) String() string {
-	return [...]string{"start", "progress", "waiting", "upload", "saved", "skipped", "failed"}[s]
+	return [...]string{"start", "progress", "waiting", "upload", "saved", "skipped", "failed", "plan"}[s]
 }
 
 func (s Status) Over() bool { return s >= Saved }
@@ -149,11 +152,13 @@ func (r *Runner) Run(ctx context.Context, q Request) error {
 	if err != nil {
 		return err
 	}
-	unlock, err := lock(q.Kind, q.ID)
-	if err != nil {
-		return err
+	if !q.DryRun {
+		unlock, err := lock(q.Kind, q.ID)
+		if err != nil {
+			return err
+		}
+		defer unlock()
 	}
-	defer unlock()
 
 	m, err := r.TMDB.Get(ctx, q.Kind, q.ID)
 	if err != nil {
@@ -177,6 +182,9 @@ func (r *Runner) Run(ctx context.Context, q Request) error {
 			return errors.New("an output path only works for one film or episode")
 		}
 		todo[0].out = q.Output
+	}
+	if q.DryRun {
+		return r.plan(ctx, s, m, todo, want)
 	}
 	errs := make([]error, len(todo))
 	try := func(i int) {
@@ -488,6 +496,79 @@ func (r *Runner) streams(ctx context.Context, m tmdb.Media, t target, want sourc
 		}
 	}
 	return err
+}
+
+// Report what would be downloaded, in order
+func (r *Runner) plan(ctx context.Context, s store, m tmdb.Media, todo []target, want source.Prefs) error {
+	var mu sync.Mutex
+	events := make([]*Event, len(todo))
+	errs := make([]error, len(todo))
+	all := make([]int, len(todo))
+	for i := range all {
+		all[i] = i
+	}
+	shown := 0
+	r.pool(ctx, all, func(i int) {
+		e, err := r.look(ctx, s, m, todo[i], want)
+		if err != nil {
+			e = Event{Status: Broken, Label: todo[i].label, Note: err.Error()}
+		}
+		mu.Lock()
+		defer mu.Unlock()
+		events[i], errs[i] = &e, err
+		for ; ctx.Err() == nil && shown < len(events) && events[shown] != nil; shown++ {
+			r.On(*events[shown])
+		}
+	})
+	if ctx.Err() != nil {
+		return ctx.Err()
+	}
+	f := Failures{Of: len(todo)}
+	for i, err := range errs {
+		if err != nil {
+			f.Errs = append(f.Errs, fmt.Errorf("%s: %w", todo[i].label, err))
+		}
+	}
+	if len(f.Errs) > 0 {
+		return f
+	}
+	return nil
+}
+
+func (r *Runner) look(ctx context.Context, s store, m tmdb.Media, t target, want source.Prefs) (Event, error) {
+	if _, ok := find(s.far, m, t); ok {
+		return Event{Status: Skipped, Label: t.label, Note: "already on the server"}, nil
+	}
+	if have, ok := find(s.local, m, t); ok {
+		if s.conn == nil {
+			return Event{Status: Skipped, Label: t.label, Note: "already have it"}, nil
+		}
+		st, err := os.Stat(have.Path)
+		if err != nil {
+			return Event{}, err
+		}
+		_, to, err := r.dest(have.Path)
+		return Event{Status: Planned, Label: t.label, Note: to, Total: st.Size()}, err
+	}
+	var e Event
+	err := r.streams(ctx, m, t, want, "", func(st source.Stream) error {
+		in, err := r.Get.Probe(ctx, st.URL)
+		if err != nil {
+			return err
+		}
+		to := t.out
+		if to == "" {
+			if _, to, err = r.dest(t.base + in.Ext); err != nil {
+				return err
+			}
+		}
+		e = Event{Status: Planned, Label: t.label, Note: to, Total: in.Size}
+		if h := st.Height(); h > 0 {
+			e.Quality = fmt.Sprintf("%dp", h)
+		}
+		return nil
+	})
+	return e, err
 }
 
 func (r *Runner) stream(ctx context.Context, st source.Stream, t target, base, request string) (string, error) {

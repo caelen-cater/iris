@@ -175,6 +175,32 @@ func TestOutputPathAndSecrets(t *testing.T) {
 	}
 }
 
+func TestDryRun(t *testing.T) {
+	e := newEnv(t)
+	e.configure()
+	e.run("config", "set", "download_dir", filepath.Join(e.dir, "new"))
+	code, out, errOut := e.run("get", "movie", "1", "--dry-run")
+	want := filepath.Join(e.dir, "new", "Film 1 (1960) [1].mp4")
+	if code != 0 || !strings.Contains(out, "size=1.0KiB") || !strings.Contains(out, want) || !strings.Contains(out, "planned=1") {
+		t.Errorf("%d\n%s%s", code, out, errOut)
+	}
+	if es, _ := os.ReadDir(e.dir); len(es) != 0 {
+		t.Errorf("dry run left %v", es)
+	}
+	_, out, _ = e.run("get", "movie", "1", "--dry-run", "--json")
+	var v struct {
+		Event, Path, Quality string
+		Size                 int64
+	}
+	first, _, _ := strings.Cut(out, "\n")
+	if err := json.Unmarshal([]byte(first), &v); err != nil || v.Event != "plan" || v.Path != want || v.Size != 1032 || v.Quality != "720p" {
+		t.Errorf("%+v %v", v, err)
+	}
+	if code, _, _ := e.run("get", "movie", "2", "--dry-run"); code != 1 {
+		t.Errorf("missing film gave %d", code)
+	}
+}
+
 func TestJSONErrors(t *testing.T) {
 	e := newEnv(t)
 	code, _, errOut := e.run("get", "movie", "1", "--json")

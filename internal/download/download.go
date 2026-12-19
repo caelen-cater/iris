@@ -121,6 +121,43 @@ type Info struct {
 	Ext  string
 }
 
+// Read the size and format without downloading the file
+func (g Getter) Probe(ctx context.Context, rawURL string) (Info, error) {
+	in := Info{Size: -1}
+	ctx, cancel := context.WithTimeout(ctx, time.Minute)
+	defer cancel()
+	req, err := http.NewRequestWithContext(ctx, "GET", rawURL, nil)
+	if err != nil {
+		return in, errors.New("service gave an invalid stream URL")
+	}
+	req.Header.Set("User-Agent", netx.UserAgent)
+	req.Header.Set("Range", "bytes=0-188")
+	res, err := g.HTTP.Do(req)
+	if err != nil {
+		return in, netx.Scrub(err)
+	}
+	defer res.Body.Close()
+	switch res.StatusCode {
+	case http.StatusOK:
+		in.Size = res.ContentLength
+	case http.StatusPartialContent:
+		var a, b int64
+		if _, err := fmt.Sscanf(res.Header.Get("Content-Range"), "bytes %d-%d/%d", &a, &b, &in.Size); err != nil {
+			in.Size = -1
+		}
+	default:
+		return in, fmt.Errorf("download refused: %s", res.Status)
+	}
+	head, err := io.ReadAll(io.LimitReader(res.Body, 189))
+	if err != nil {
+		return in, err
+	}
+	if in.Ext = library.Sniff(head); in.Ext == "" {
+		return in, library.ErrNotVideo
+	}
+	return in, nil
+}
+
 func (g Getter) attempt(ctx context.Context, rawURL, base string, o Options, p func(file string, done, total int64)) error {
 	have, old := resumable(base, o.For)
 	if have > 0 && have == old.Size {

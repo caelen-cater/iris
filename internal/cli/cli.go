@@ -239,6 +239,7 @@ func (a *app) search() *cobra.Command {
 func (a *app) get() *cobra.Command {
 	var p pick
 	var output string
+	var dry bool
 	c := &cobra.Command{
 		Use: "get movie|tv <tmdb id>", Short: "Download now", Args: cobra.ExactArgs(2),
 		Example: "  iris get movie 10331\n  iris get tv 1234 -s 1 -e 2-5\n  iris get movie 10331 --output /srv/film.mp4",
@@ -250,21 +251,24 @@ func (a *app) get() *cobra.Command {
 			if err != nil {
 				return err
 			}
-			return a.jobs(c.Context(), false, func(r *job.Runner) error {
+			return a.jobs(c.Context(), false, dry, func(r *job.Runner) error {
 				return r.Run(c.Context(), job.Request{Kind: k, ID: id, Seasons: p.seasons, Episodes: p.episodes,
-					Quality: p.quality, Output: output})
+					Quality: p.quality, Output: output, DryRun: dry})
 			})
 		},
 	}
 	p.flags(c)
+	c.Flags().BoolVar(&dry, "dry-run", false, dryHelp)
 	c.Flags().StringVarP(&output, "output", "o", "", "exact file to write, for one film or episode")
 	return c
 }
 
+const dryHelp = "show the file, size and where it would go without downloading"
+
 // Print events and a summary
-func (a *app) jobs(ctx context.Context, hide bool, fn func(*job.Runner) error) error {
+func (a *app) jobs(ctx context.Context, hide, dry bool, fn func(*job.Runner) error) error {
 	p := newPrinter(a.out, a.json)
-	p.hide = hide
+	p.hide, p.dry = hide, dry
 	r, err := a.runner(p.event)
 	if err != nil {
 		return err
@@ -431,6 +435,7 @@ func (a *app) work(ctx context.Context, drain bool) error {
 }
 
 func (a *app) missing() *cobra.Command {
+	var dry bool
 	c := &cobra.Command{
 		Use: "missing [tmdb id]...", Short: "Fill the gaps in shows you have, or only the ones given",
 		RunE: func(c *cobra.Command, args []string) error {
@@ -442,7 +447,7 @@ func (a *app) missing() *cobra.Command {
 				}
 				ids = append(ids, id)
 			}
-			return a.jobs(c.Context(), true, func(r *job.Runner) error {
+			return a.jobs(c.Context(), true, dry, func(r *job.Runner) error {
 				if len(ids) == 0 {
 					var err error
 					if ids, err = r.Shows(); err != nil {
@@ -451,7 +456,7 @@ func (a *app) missing() *cobra.Command {
 				}
 				var all job.Failures
 				for _, id := range ids {
-					err := r.Run(c.Context(), job.Request{Kind: tmdb.TV, ID: id})
+					err := r.Run(c.Context(), job.Request{Kind: tmdb.TV, ID: id, DryRun: dry})
 					var f job.Failures
 					if err != nil && !errors.As(err, &f) {
 						r.On(job.Event{Status: job.Broken, Label: fmt.Sprintf("tv %d", id), Note: err.Error()})
@@ -470,6 +475,7 @@ func (a *app) missing() *cobra.Command {
 			})
 		},
 	}
+	c.Flags().BoolVar(&dry, "dry-run", false, dryHelp)
 	return c
 }
 
@@ -487,7 +493,7 @@ func (a *app) check() *cobra.Command {
 				return err
 			}
 			if fix && len(bad) > 0 {
-				return a.jobs(c.Context(), false, func(r *job.Runner) error {
+				return a.jobs(c.Context(), false, false, func(r *job.Runner) error {
 					f := job.Failures{Of: len(bad)}
 					for _, d := range bad {
 						if err := r.Repair(c.Context(), d); err != nil {

@@ -23,6 +23,9 @@ type printer struct {
 
 	start                  time.Time
 	saved, skipped, failed int
+	planned                int
+	bytes                  int64
+	dry                    bool
 }
 
 type mark struct {
@@ -41,8 +44,10 @@ type line struct {
 	Total   *int64    `json:"total,omitempty"`
 	Speed   *int64    `json:"speed,omitempty"`
 	ETA     *int64    `json:"eta,omitempty"`
+	Size    *int64    `json:"size,omitempty"`
 	Path    string    `json:"path,omitempty"`
 	Reason  string    `json:"reason,omitempty"`
+	Planned *int      `json:"planned,omitempty"`
 	Saved   *int      `json:"saved,omitempty"`
 	Skipped *int      `json:"skipped,omitempty"`
 	Failed  *int      `json:"failed,omitempty"`
@@ -88,6 +93,13 @@ func (p *printer) event(e job.Event) {
 	case job.Saved:
 		l.Path = e.Note
 		p.saved++
+	case job.Planned:
+		l.Path = e.Note
+		if e.Total >= 0 {
+			l.Size = &e.Total
+			p.bytes += e.Total
+		}
+		p.planned++
 	case job.Skipped:
 		p.skipped++
 		if p.hide {
@@ -108,6 +120,10 @@ func (p *printer) event(e job.Event) {
 }
 
 func (p *printer) summary() {
+	if p.dry {
+		p.write(line{Time: time.Now(), Event: "done", Planned: &p.planned, Size: &p.bytes, Skipped: &p.skipped, Failed: &p.failed})
+		return
+	}
 	took := int64(time.Since(p.start).Seconds())
 	p.write(line{Time: time.Now(), Event: "done", Saved: &p.saved, Skipped: &p.skipped, Failed: &p.failed, Took: &took})
 }
@@ -147,6 +163,12 @@ func (p *printer) write(l line) {
 	}
 	if l.ETA != nil {
 		add("eta", format.Span(*l.ETA))
+	}
+	if l.Planned != nil {
+		add("planned", strconv.Itoa(*l.Planned))
+	}
+	if l.Size != nil {
+		add("size", format.Size(*l.Size))
 	}
 	if l.Path != "" {
 		add("path", l.Path)
