@@ -184,12 +184,16 @@ func target(args []string) (tmdb.Kind, int, error) {
 
 type pick struct {
 	seasons, episodes, quality string
+	priority                   int
+	noPriority                 bool
 }
 
 func (p *pick) flags(c *cobra.Command) {
 	c.Flags().StringVarP(&p.seasons, "season", "s", "", "seasons, like 2, 1-3, 1,4 or ~2 for all but 2")
 	c.Flags().StringVarP(&p.episodes, "episode", "e", "", "episodes, same format, needs one season")
 	c.Flags().StringVarP(&p.quality, "quality", "q", "", "best, 4k, 1080p and so on, instead of the setting")
+	c.Flags().IntVar(&p.priority, "priority", 1, "episodes to finish before the rest start, instead of the setting")
+	c.Flags().BoolVar(&p.noPriority, "no-priority", false, "download every episode side by side")
 }
 
 func (p *pick) check(k tmdb.Kind) error {
@@ -203,6 +207,28 @@ func (p *pick) check(k tmdb.Kind) error {
 		return setup{err}
 	}
 	return nil
+}
+
+// Read --priority and --no-priority, nil means use the setting
+func (p *pick) first(c *cobra.Command) (*int, error) {
+	set := c.Flags().Changed("priority")
+	switch {
+	case set && p.noPriority:
+		return nil, setup{errors.New("use --priority or --no-priority, not both")}
+	case p.noPriority:
+		return new(int), nil
+	case !set:
+		return nil, nil
+	}
+	f, err := config.FindField("priority")
+	if err != nil {
+		return nil, err
+	}
+	var test config.Config
+	if err := f.Set(&test, strconv.Itoa(p.priority)); err != nil {
+		return nil, setup{fmt.Errorf("--priority: %w", err)}
+	}
+	return &p.priority, nil
 }
 
 func (a *app) search() *cobra.Command {
@@ -251,9 +277,13 @@ func (a *app) get() *cobra.Command {
 			if err != nil {
 				return err
 			}
+			first, err := p.first(c)
+			if err != nil {
+				return err
+			}
 			return a.jobs(c.Context(), false, dry, func(r *job.Runner) error {
 				return r.Run(c.Context(), job.Request{Kind: k, ID: id, Seasons: p.seasons, Episodes: p.episodes,
-					Quality: p.quality, Output: output, DryRun: dry})
+					Quality: p.quality, Priority: first, Output: output, DryRun: dry})
 			})
 		},
 	}
@@ -300,6 +330,10 @@ func (a *app) add() *cobra.Command {
 			if err != nil {
 				return err
 			}
+			first, err := p.first(c)
+			if err != nil {
+				return err
+			}
 			r, err := a.runner(nil)
 			if err != nil {
 				return err
@@ -314,7 +348,7 @@ func (a *app) add() *cobra.Command {
 				return err
 			}
 			it, err := q.Add(queue.Item{Kind: k, TMDB: id, Title: m.Name(), Seasons: p.seasons, Episodes: p.episodes,
-				Quality: p.quality})
+				Quality: p.quality, Priority: first})
 			if err != nil {
 				return fmt.Errorf("%s: %w", m.Name(), err)
 			}

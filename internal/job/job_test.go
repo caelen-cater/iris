@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -75,6 +76,32 @@ func show(t *testing.T, parallel int) (*Runner, *record) {
 	return r, rec
 }
 
+func TestFirstEpisodeFinishesFirst(t *testing.T) {
+	r, rec := show(t, 3)
+	if err := r.Run(context.Background(), Request{Kind: tmdb.TV, ID: 1, Episodes: "2-6"}); err != nil {
+		t.Fatal(err)
+	}
+	o, most := rec.take()
+	if len(o) != 5 || o[0] != "2+0" || o[1][2:] != "0" || most != 3 {
+		t.Errorf("order %v, %d at once", o, most)
+	}
+	// Fetch only episode 1
+	err := r.Run(context.Background(), Request{Kind: tmdb.TV, ID: 1})
+	if o, _ := rec.take(); err != nil || len(o) != 1 {
+		t.Errorf("%v %v", o, err)
+	}
+}
+
+func TestNoPriority(t *testing.T) {
+	r, rec := show(t, 4)
+	if err := r.Run(context.Background(), Request{Kind: tmdb.TV, ID: 1, Priority: new(int)}); err != nil {
+		t.Fatal(err)
+	}
+	if o, most := rec.take(); len(o) != 6 || most != 4 {
+		t.Errorf("order %v, %d at once", o, most)
+	}
+}
+
 func TestStopping(t *testing.T) {
 	r, rec := show(t, 2)
 	ctx, stop := context.WithCancel(context.Background())
@@ -82,22 +109,19 @@ func TestStopping(t *testing.T) {
 	if err := r.Run(ctx, Request{Kind: tmdb.TV, ID: 1}); err != context.Canceled {
 		t.Error(err)
 	}
-	if o, _ := rec.take(); len(o) > 4 {
+	if o, _ := rec.take(); len(o) > 3 {
 		t.Errorf("kept going: %v", o)
 	}
 }
 
-func TestSideBySide(t *testing.T) {
+func TestPriorityCount(t *testing.T) {
 	r, rec := show(t, 4)
-	if err := r.Run(context.Background(), Request{Kind: tmdb.TV, ID: 1, Episodes: "2-6"}); err != nil {
+	n := 3
+	if err := r.Run(context.Background(), Request{Kind: tmdb.TV, ID: 1, Priority: &n}); err != nil {
 		t.Fatal(err)
 	}
-	if o, most := rec.take(); len(o) != 5 || most != 4 {
+	o, most := rec.take()
+	if len(o) != 6 || !slices.Equal(o[:3], []string{"1+0", "2+0", "3+0"}) || o[3][2:] != "0" || most != 3 {
 		t.Errorf("order %v, %d at once", o, most)
-	}
-	// Fetch only episode 1
-	err := r.Run(context.Background(), Request{Kind: tmdb.TV, ID: 1})
-	if o, _ := rec.take(); err != nil || len(o) != 1 {
-		t.Errorf("%v %v", o, err)
 	}
 }

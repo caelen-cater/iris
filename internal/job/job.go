@@ -38,6 +38,8 @@ type Request struct {
 	Seasons  string
 	Episodes string
 	Quality  string
+	// Episodes to finish before the rest, nil for the setting
+	Priority *int
 	// Look everything up but save nothing
 	DryRun bool
 	// Exact path for a single file
@@ -187,11 +189,11 @@ func (r *Runner) Run(ctx context.Context, q Request) error {
 		return r.plan(ctx, s, m, todo, want)
 	}
 	errs := make([]error, len(todo))
-	try := func(i int) {
+	try := func(i int, first bool) (fetched bool) {
 		t := todo[i]
-		err := r.one(ctx, s, m, t, want)
+		fetched, err := r.one(ctx, s, m, t, want, first)
 		if ctx.Err() != nil {
-			return
+			return false
 		}
 		before := errs[i]
 		errs[i] = nil
@@ -205,13 +207,29 @@ func (r *Runner) Run(ctx context.Context, q Request) error {
 		case err != nil:
 			r.On(Event{Status: Broken, Label: t.label, Note: err.Error()})
 		}
+		return fetched
 	}
 
-	all := make([]int, len(todo))
-	for i := range all {
-		all[i] = i
+	first := r.Cfg.Priority
+	if q.Priority != nil {
+		first = *q.Priority
 	}
-	r.pool(ctx, all, try)
+	next := 0
+	if m.Kind == tmdb.TV && first > 0 {
+		// Finish these one at a time before starting the rest
+		r.Slots.hold(1)
+		for got := 0; next < len(todo) && got < first && ctx.Err() == nil; next++ {
+			if try(next, true) {
+				got++
+			}
+		}
+		r.Slots.hold(-1)
+	}
+	var rest []int
+	for i := next; i < len(todo); i++ {
+		rest = append(rest, i)
+	}
+	r.pool(ctx, rest, func(i int) { try(i, false) })
 
 	// Check back on files another program has open
 	for start := time.Now(); ; {
@@ -231,7 +249,7 @@ func (r *Runner) Run(ctx context.Context, q Request) error {
 			break
 		}
 		if netx.Sleep(ctx, r.PendingGap) {
-			r.pool(ctx, later, try)
+			r.pool(ctx, later, func(i int) { try(i, false) })
 		}
 	}
 	if s.conn != nil {
@@ -384,47 +402,46 @@ func find(ix library.Index, m tmdb.Media, t target) (library.Entry, bool) {
 	return ix.Episode(m, t.ep.Season, t.ep.Number)
 }
 
-func (r *Runner) one(ctx context.Context, s store, m tmdb.Media, t target, want source.Prefs) error {
+func (r *Runner) one(ctx context.Context, s store, m tmdb.Media, t target, want source.Prefs, first bool) (fetched bool, err error) {
 	if _, ok := find(s.far, m, t); ok {
 		r.On(Event{Status: Skipped, Label: t.label, Note: "already on the server"})
-		return nil
+		return false, nil
 	}
 	have, ok := find(s.local, m, t)
 	if ok && s.conn == nil {
 		r.On(Event{Status: Skipped, Label: t.label, Note: "already have it"})
-		return nil
+		return false, nil
 	}
-	if err := r.Slots.take(ctx); err != nil {
-		return err
+	if err := r.Slots.take(ctx, first); err != nil {
+		return false, err
 	}
 	defer r.Slots.give()
 
 	file := have.Path // Reuse file from a failed upload
 	if !ok {
-		var err error
 		if file, err = r.fetch(ctx, m, t, want); err != nil {
-			return err
+			return false, err
 		}
 	}
 	if s.conn == nil {
 		r.On(Event{Status: Saved, Label: t.label, Note: file})
-		return nil
+		return true, nil
 	}
 	rel, dest, err := r.dest(file)
 	if err != nil {
-		return err
+		return false, err
 	}
 	err = s.conn.Put(ctx, file, rel, func(d, n int64) {
 		r.On(Event{Status: Uploading, Label: t.label, Done: d, Total: n})
 	})
 	if err != nil {
-		return err
+		return false, err
 	}
 	if err := os.Remove(file); err != nil {
-		return err
+		return false, err
 	}
 	r.On(Event{Status: Saved, Label: t.label, Note: dest})
-	return nil
+	return true, nil
 }
 
 // Work out where a file ends up, on the server if there is one

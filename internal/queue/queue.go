@@ -38,6 +38,7 @@ type Item struct {
 	Seasons  string    `json:"seasons,omitempty"`
 	Episodes string    `json:"episodes,omitempty"`
 	Quality  string    `json:"quality,omitempty"`
+	Priority *int      `json:"priority,omitempty"`
 	State    State     `json:"state"`
 	Tries    int       `json:"tries,omitempty"`
 	RetryAt  time.Time `json:"retry_at,omitzero"`

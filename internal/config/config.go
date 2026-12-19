@@ -19,6 +19,7 @@ type Config struct {
 	HDR            string `toml:"hdr"`
 	Codecs         string `toml:"codecs"`
 	Parallel       int    `toml:"parallel"`
+	Priority       int    `toml:"priority"`
 	Audio          string `toml:"audio_languages"`
 	Subtitles      string `toml:"subtitle_languages"`
 	SpeedLimit     string `toml:"speed_limit"`
@@ -46,6 +47,7 @@ func Default() Config {
 		DownloadDir: filepath.Join(home, "Media"),
 		Quality:     "best",
 		Parallel:    3,
+		Priority:    1,
 		SFTP:        SFTP{Port: 22},
 	}
 }

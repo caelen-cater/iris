@@ -16,6 +16,7 @@ import (
 	"github.com/caelen-cater/iris/internal/config"
 	"github.com/caelen-cater/iris/internal/doctor"
 	"github.com/caelen-cater/iris/internal/job"
+	"github.com/caelen-cater/iris/internal/queue"
 )
 
 type env struct {
@@ -262,6 +263,21 @@ func TestDoctor(t *testing.T) {
 		var r doctor.Result
 		if err := json.Unmarshal([]byte(l), &r); err != nil || r.Check == "" || r.State == "" {
 			t.Errorf("%s %v", l, err)
+		}
+	}
+}
+
+func TestPriority(t *testing.T) {
+	e := newEnv(t)
+	e.configure()
+	_, out, _ := e.run("add", "movie", "1", "--priority", "3", "--json")
+	var it queue.Item
+	if err := json.Unmarshal([]byte(out), &it); err != nil || it.Priority == nil || *it.Priority != 3 {
+		t.Errorf("%s %v", out, err)
+	}
+	for _, args := range [][]string{{"--priority", "2", "--no-priority"}, {"--priority", "-1"}} {
+		if code, _, _ := e.run(append([]string{"get", "movie", "1"}, args...)...); code != 2 {
+			t.Errorf("%v gave %d", args, code)
 		}
 	}
 }

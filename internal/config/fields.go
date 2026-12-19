@@ -40,6 +40,7 @@ var Fields = []Field{
 		return err
 	}},
 	{Key: "parallel", Help: "How many downloads run at once", ptr: func(c *Config) any { return &c.Parallel }, check: between(1, 20)},
+	{Key: "priority", Help: "Episodes to finish before the rest of a show starts, 0 for none", ptr: func(c *Config) any { return &c.Priority }, check: between(0, 1000)},
 	{Key: "audio_languages", Help: "Preferred audio in order, like en, ja", ptr: func(c *Config) any { return &c.Audio }, check: languages},
 	{Key: "subtitle_languages", Help: "Preferred subtitles in order, like en", ptr: func(c *Config) any { return &c.Subtitles }, check: languages},
 	{Key: "speed_limit", Help: "Shared by all downloads, like 10MB/s", ptr: func(c *Config) any { return &c.SpeedLimit }, check: func(s string) error {
@@ -113,7 +114,7 @@ func (f Field) Set(c *Config, v string) error {
 
 func (f Field) required() bool {
 	switch f.Key {
-	case "download_dir", "parallel", "sftp.port":
+	case "download_dir", "parallel", "priority", "sftp.port":
 		return true
 	}
 	return false

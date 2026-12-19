@@ -199,7 +199,7 @@ func (w Worker) Run(ctx context.Context, drain bool) (failed int, err error) {
 func (w Worker) do(ctx context.Context, h queue.Worker, r *job.Runner, it queue.Item) error {
 	err := r.Run(ctx, job.Request{
 		Kind: it.Kind, ID: it.TMDB, Seasons: it.Seasons, Episodes: it.Episodes,
-		Quality: it.Quality,
+		Quality: it.Quality, Priority: it.Priority,
 	})
 	if ctx.Err() != nil {
 		return errors.Join(ctx.Err(), h.PutBack(it.ID))
