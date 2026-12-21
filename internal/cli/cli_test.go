@@ -5,11 +5,13 @@ import (
 	"context"
 	"encoding/binary"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"reflect"
+	"runtime"
 	"strings"
 	"testing"
 
@@ -17,7 +19,10 @@ import (
 	"github.com/caelen-cater/iris/internal/doctor"
 	"github.com/caelen-cater/iris/internal/job"
 	"github.com/caelen-cater/iris/internal/queue"
+	"github.com/caelen-cater/iris/internal/update"
 )
+
+const program = "#!/bin/sh\necho iris version 2.1.0\n"
 
 type env struct {
 	t   *testing.T
@@ -55,6 +60,10 @@ func newEnv(t *testing.T) env {
 			default:
 				w.WriteHeader(401)
 			}
+		case "/repos/caelen-cater/iris/releases/latest":
+			fmt.Fprintf(w, `{"tag_name":"v2.1.0","assets":[{"name":"iris-%s-%s","size":%d,"browser_download_url":"%s/new"}]}`, runtime.GOOS, runtime.GOARCH, len(program), s.URL)
+		case "/new":
+			w.Write([]byte(program))
 		case "/file":
 			w.Header().Set("Content-Type", "video/mp4")
 			w.Write(video)
@@ -68,9 +77,14 @@ func newEnv(t *testing.T) env {
 
 func (e env) run(args ...string) (int, string, string) { return e.typed("", args...) }
 
+// Stand in for the installed program
+func (e env) exe() string { return filepath.Join(filepath.Dir(os.Getenv("IRIS_CONFIG")), "iris") }
+
 func (e env) typed(in string, args ...string) (int, string, string) {
 	var out, errOut bytes.Buffer
-	a := &app{in: strings.NewReader(in), out: &out, install: func() error { return nil }, newDoctor: func(c config.Config) (*doctor.Doctor, error) {
+	a := &app{in: strings.NewReader(in), out: &out, install: func() error { return nil }, updates: func(string) (update.Client, error) {
+		return update.Client{Base: e.url, HTTP: http.DefaultClient, Exe: e.exe()}, nil
+	}, newDoctor: func(c config.Config) (*doctor.Doctor, error) {
 		d, err := doctor.New(c)
 		if err == nil {
 			d.TMDB, d.RD = e.url+"/3", e.url+"/rd"
@@ -263,6 +277,43 @@ func TestDoctor(t *testing.T) {
 		var r doctor.Result
 		if err := json.Unmarshal([]byte(l), &r); err != nil || r.Check == "" || r.State == "" {
 			t.Errorf("%s %v", l, err)
+		}
+	}
+}
+
+func TestUpdate(t *testing.T) {
+	e := newEnv(t)
+	// Update even when the config can't be read
+	os.WriteFile(os.Getenv("IRIS_CONFIG"), []byte("from_the_future = 1\n"), 0o600)
+	os.WriteFile(e.exe(), []byte("old"), 0o755)
+	if code, out, err := e.run("update", "--check"); code != 0 || out != "2.1.0 is out, you have 2.0.0, run: iris update\n" {
+		t.Errorf("%d %s%s", code, out, err)
+	}
+	if b, _ := os.ReadFile(e.exe()); string(b) != "old" {
+		t.Error("only checking changed the program")
+	}
+	_, out, _ := e.run("update", "--json")
+	var v struct {
+		Current, Latest string
+		Updated         bool
+	}
+	if err := json.Unmarshal([]byte(out), &v); err != nil || !v.Updated || v.Current != "2.0.0" || v.Latest != "2.1.0" {
+		t.Errorf("%s %v", out, err)
+	}
+	if b, _ := os.ReadFile(e.exe()); string(b) != program {
+		t.Errorf("%q", b)
+	}
+}
+
+func TestTip(t *testing.T) {
+	e := newEnv(t)
+	e.configure()
+	a := &app{updates: func(string) (update.Client, error) { return update.Client{Base: e.url, HTTP: http.DefaultClient}, nil }}
+	for version, want := range map[string]string{"2.0.0": "Iris 2.1.0 is out", "2.1.0": ""} {
+		var b bytes.Buffer
+		a.tip(context.Background(), version, &b)()
+		if got := b.String(); (want == "") != (got == "") || !strings.Contains(got, want) {
+			t.Errorf("%s: %q", version, got)
 		}
 	}
 }

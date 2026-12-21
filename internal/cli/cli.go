@@ -28,6 +28,7 @@ import (
 	"github.com/caelen-cater/iris/internal/service"
 	"github.com/caelen-cater/iris/internal/tmdb"
 	"github.com/caelen-cater/iris/internal/tui"
+	"github.com/caelen-cater/iris/internal/update"
 	"github.com/caelen-cater/iris/internal/worker"
 )
 
@@ -54,12 +55,17 @@ type app struct {
 	newRunner func(config.Config, func(job.Event)) (*job.Runner, error)
 	newDoctor func(config.Config) (*doctor.Doctor, error)
 	install   func() error
+	updates   func(proxy string) (update.Client, error)
 }
 
 func Main(version string, args []string, out, errOut io.Writer) int {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
-	a := &app{in: os.Stdin, out: out, newRunner: job.New, newDoctor: doctor.New, install: service.Install}
+	a := &app{in: os.Stdin, out: out, newRunner: job.New, newDoctor: doctor.New, install: service.Install, updates: update.New}
+	// Only mention updates to people, and the full-screen version does it by itself
+	if len(args) > 0 && args[0] != "update" && !slices.Contains(args, "--json") && errOut == os.Stderr && term.IsTerminal(int(os.Stderr.Fd())) {
+		defer a.tip(ctx, version, errOut)()
+	}
 	return run(ctx, a, version, args, errOut)
 }
 
@@ -133,7 +139,7 @@ func (a *app) root(version string) *cobra.Command {
 		},
 	}
 	root.PersistentFlags().BoolVar(&a.json, "json", false, "one JSON object per line")
-	root.AddCommand(a.setup(), a.doctor(), a.search(), a.get(), a.add(), a.queue(), a.missing(), a.check(), a.notices(), a.config(), a.worker())
+	root.AddCommand(a.setup(), a.doctor(), a.search(), a.get(), a.add(), a.queue(), a.missing(), a.check(), a.notices(), a.config(), a.worker(), a.update(version))
 	return root
 }
 
@@ -458,7 +464,20 @@ func (a *app) work(ctx context.Context, drain bool) error {
 	w := worker.New(q, c.Parallel)
 	w.On = p.event
 	w.Runner = func(on func(job.Event)) (*job.Runner, error) { return a.runner(on) }
+	ctx, stop := context.WithCancelCause(ctx)
+	defer stop(nil)
+	if exe, err := os.Executable(); err == nil && !drain {
+		// Stop when updated so the service starts the new version
+		go func() {
+			if update.Replaced(ctx, exe, 5*time.Second) {
+				stop(errReplaced)
+			}
+		}()
+	}
 	failed, err := w.Run(ctx, drain)
+	if context.Cause(ctx) == errReplaced {
+		return errReplaced
+	}
 	if err != nil {
 		return err
 	}

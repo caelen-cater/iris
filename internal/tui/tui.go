@@ -20,6 +20,7 @@ import (
 	"github.com/caelen-cater/iris/internal/queue"
 	"github.com/caelen-cater/iris/internal/service"
 	"github.com/caelen-cater/iris/internal/tmdb"
+	"github.com/caelen-cater/iris/internal/update"
 	"github.com/caelen-cater/iris/internal/worker"
 )
 
@@ -61,6 +62,8 @@ type model struct {
 	q         queue.Queue
 	newRunner func(config.Config, func(job.Event)) (*job.Runner, error)
 	newDoctor func(config.Config) (*doctor.Doctor, error)
+	updates   update.Client
+	newer     string
 
 	at        screen
 	cur       int
@@ -100,8 +103,14 @@ type (
 		ds  []job.Damaged
 		err error
 	}
-	healthMsg []doctor.Result
-	doneMsg   struct {
+	healthMsg  []doctor.Result
+	newerMsg   string
+	updatedMsg struct {
+		version string
+		done    bool
+		err     error
+	}
+	doneMsg struct {
 		note string
 		err  error
 	}
@@ -133,16 +142,22 @@ func newModel(ctx context.Context, version string, nr func(config.Config, func(j
 	if err != nil {
 		return nil, err
 	}
+	u, err := update.New(c.Proxy)
+	if err != nil {
+		return nil, err
+	}
 	in := textinput.New()
 	in.Prompt = ""
 	in.Focus()
-	m := &model{ctx: ctx, version: version, cfg: c, q: q, newRunner: nr, newDoctor: doctor.New, in: in, speeds: map[string]speed{}, w: 80, h: 24}
+	m := &model{ctx: ctx, version: version, cfg: c, q: q, newRunner: nr, newDoctor: doctor.New, updates: u, in: in, speeds: map[string]speed{}, w: 80, h: 24}
 	m.reset()
 	m.refresh()
 	return m, nil
 }
 
-func (m *model) Init() tea.Cmd { return tea.Batch(m.in.Focus(), tick(), m.work()) }
+func (m *model) Init() tea.Cmd { return tea.Batch(m.in.Focus(), tick(), m.work(), m.lookUp) }
+
+func (m *model) lookUp() tea.Msg { return newerMsg(m.updates.Check(m.ctx, m.version)) }
 
 func tick() tea.Cmd {
 	return tea.Tick(500*time.Millisecond, func(time.Time) tea.Msg { return tickMsg{} })
@@ -269,6 +284,21 @@ func (m *model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case healthMsg:
 		m.busy, m.results = "", msg
 		return m, m.open(health)
+	case newerMsg:
+		m.newer = string(msg)
+		return m, nil
+	case updatedMsg:
+		m.busy = ""
+		switch {
+		case msg.err != nil:
+			m.fail(msg.err)
+		case msg.done:
+			m.newer = ""
+			m.say("Updated to " + msg.version + ", open Iris again to use it")
+		default:
+			m.say(m.version + " is the latest version")
+		}
+		return m, nil
 	case doneMsg:
 		m.busy = ""
 		m.refresh()
@@ -356,6 +386,7 @@ func (m *model) commands() []row {
 		{title: "/doctor", detail: "Test your settings, accounts and worker", act: m.checkUp},
 		{title: "/worker", detail: "Turn the background worker on or off", act: m.toggleWorker},
 		{title: "/settings", detail: "Keys, quality, proxy and folders", act: func() tea.Cmd { return m.open(settings) }},
+		{title: "/update", detail: "Get the latest version of Iris", act: m.update},
 		{title: "/home", detail: "Back to the start", act: func() tea.Cmd { return m.open(home) }},
 		{title: "/quit", detail: "Leave Iris", act: func() tea.Cmd { return tea.Quit }},
 	}
@@ -404,6 +435,9 @@ func (m *model) rows() []row {
 			{title: "Check for damaged files", detail: m.cfg.DownloadDir, act: m.check},
 			{title: "Background worker", detail: bg, act: m.toggleWorker},
 			{title: "Settings", detail: "Keys, quality, proxy and folders", act: func() tea.Cmd { return m.open(settings) }},
+		}
+		if m.newer != "" {
+			out = append(out, row{title: "Update Iris", detail: m.newer + " is out, you have " + m.version, act: m.update})
 		}
 	case results:
 		for _, x := range m.found {
@@ -673,6 +707,14 @@ func (m *model) checkUp() tea.Cmd {
 		var rs []doctor.Result
 		d.Run(m.ctx, func(r doctor.Result) { rs = append(rs, r) })
 		return healthMsg(rs)
+	}
+}
+
+func (m *model) update() tea.Cmd {
+	m.busy = "Updating Iris"
+	return func() tea.Msg {
+		v, done, err := m.updates.Update(m.ctx, m.version)
+		return updatedMsg{v, done, err}
 	}
 }
 

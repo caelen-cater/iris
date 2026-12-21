@@ -3,10 +3,12 @@ package tui
 import (
 	"context"
 	"encoding/binary"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -21,6 +23,8 @@ import (
 	"github.com/caelen-cater/iris/internal/tmdb"
 	"github.com/caelen-cater/iris/internal/worker"
 )
+
+const program = "#!/bin/sh\necho iris version 2.1.0\n"
 
 func newTest(t *testing.T) (*model, string) {
 	t.Setenv("HOME", t.TempDir())
@@ -39,6 +43,10 @@ func newTest(t *testing.T) (*model, string) {
 			w.Write([]byte(`{"name":"Show","seasons":[{"season_number":1},{"season_number":2}],"external_ids":{"imdb_id":"tt2"}}`))
 		case strings.HasSuffix(p, ".json"):
 			w.Write([]byte(`{"streams":[{"name":"720p","url":"` + s.URL + `/file"}]}`))
+		case strings.HasSuffix(p, "/releases/latest"):
+			fmt.Fprintf(w, `{"tag_name":"v2.1.0","assets":[{"name":"iris-%s-%s","size":%d,"browser_download_url":"%s/new"}]}`, runtime.GOOS, runtime.GOARCH, len(program), s.URL)
+		case p == "/new":
+			w.Write([]byte(program))
 		case p == "/file":
 			w.Header().Set("Content-Type", "video/mp4")
 			w.Write(video)
@@ -63,6 +71,8 @@ func newTest(t *testing.T) (*model, string) {
 		d.TMDB, d.RD = s.URL+"/3", s.URL+"/rd"
 		return d, err
 	}
+	m.updates.Base = s.URL
+	m.updates.Exe = filepath.Join(t.TempDir(), "iris")
 	t.Cleanup(func() { cancel(); m.wg.Wait() })
 	return m, s.URL
 }
@@ -183,5 +193,23 @@ func TestFitsAnyWindow(t *testing.T) {
 				}
 			}
 		}
+	}
+}
+
+func TestUpdate(t *testing.T) {
+	m, url := newTest(t)
+	setUp(t, m, url)
+	if strings.Contains(m.render(), "Update Iris") {
+		t.Error("offered before checking")
+	}
+	os.WriteFile(m.updates.Exe, []byte("old"), 0o755)
+	m.Update(m.lookUp())
+	if s := m.render(); !strings.Contains(s, "2.1.0 is out, you have 2.0.0") {
+		t.Error(s)
+	}
+	press(m, "/update", "enter")
+	b, _ := os.ReadFile(m.updates.Exe)
+	if m.bad || string(b) != program || m.newer != "" || !strings.Contains(m.render(), "open Iris again") {
+		t.Errorf("%s %q", m.note, b)
 	}
 }
