@@ -62,6 +62,47 @@ func TestParseProxy(t *testing.T) {
 	}
 }
 
+func TestProfiles(t *testing.T) {
+	t.Setenv("IRIS_CONFIG", filepath.Join(t.TempDir(), "config.toml"))
+	c := Default()
+	for _, s := range [][2]string{{"quality", "4k"}, {"hdr", "yes"}, {"priority", "2"}} {
+		if err := c.SetProfile("tv", s[0], s[1]); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, s := range [][3]string{{"tv", "parallel", "2"}, {"tv", "rd_key", "x"}, {"tv", "quality", "great"}, {"t v", "quality", "4k"}} {
+		if err := c.SetProfile(s[0], s[1], s[2]); err == nil {
+			t.Errorf("accepted %v", s)
+		}
+	}
+	if err := c.Save(); err != nil {
+		t.Fatal(err)
+	}
+	got, err := Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	p, err := got.With("tv")
+	if err != nil || p.Quality != "4k" || p.HDR != "yes" || p.Priority != 2 || got.Quality != "best" || got.Priority != 1 {
+		t.Errorf("%+v %v", p, err)
+	}
+}
+
+func TestBadProfiles(t *testing.T) {
+	p := filepath.Join(t.TempDir(), "config.toml")
+	t.Setenv("IRIS_CONFIG", p)
+	for body, want := range map[string]string{
+		"[profiles.tv]\nqualty = '4k'":   "qualty",
+		"[profiles.tv]\nparallel = 2":    "same for every download",
+		"[profiles.tv]\nquality = 'big'": "profile tv",
+	} {
+		os.WriteFile(p, []byte(body), 0o600)
+		if _, err := Load(); err == nil || !strings.Contains(err.Error(), want) {
+			t.Errorf("%q: %v", body, err)
+		}
+	}
+}
+
 func TestUnfinishedFolder(t *testing.T) {
 	for in, want := range map[[2]string]string{
 		{"/media/library", ""}:                  "/media/Downloading",

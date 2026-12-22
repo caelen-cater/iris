@@ -34,6 +34,7 @@ const (
 	settings
 	damaged
 	health
+	profiles
 )
 
 type row struct {
@@ -64,6 +65,7 @@ type model struct {
 	newDoctor func(config.Config) (*doctor.Doctor, error)
 	updates   update.Client
 	newer     string
+	profile   string
 
 	at        screen
 	cur       int
@@ -116,13 +118,14 @@ type (
 	}
 )
 
-func Run(ctx context.Context, version string) error {
+func Run(ctx context.Context, version, profile string) error {
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	m, err := newModel(ctx, version, job.New)
 	if err != nil {
 		return err
 	}
+	m.profile = profile
 	_, err = tea.NewProgram(m, tea.WithContext(ctx)).Run()
 	// Let running downloads save their place
 	cancel()
@@ -385,6 +388,7 @@ func (m *model) commands() []row {
 		{title: "/check", detail: "Look for damaged files", act: m.check},
 		{title: "/doctor", detail: "Test your settings, accounts and worker", act: m.checkUp},
 		{title: "/worker", detail: "Turn the background worker on or off", act: m.toggleWorker},
+		{title: "/profile", detail: "Switch between your saved sets of settings", act: func() tea.Cmd { return m.open(profiles) }},
 		{title: "/settings", detail: "Keys, quality, proxy and folders", act: func() tea.Cmd { return m.open(settings) }},
 		{title: "/update", detail: "Get the latest version of Iris", act: m.update},
 		{title: "/home", detail: "Back to the start", act: func() tea.Cmd { return m.open(home) }},
@@ -397,7 +401,7 @@ func (m *model) title() string {
 	if m.typing() {
 		return ""
 	}
-	return map[screen]string{results: "Results", queued: "Queue", settings: "Settings", damaged: "Damaged files", health: "Checks"}[m.at]
+	return map[screen]string{results: "Results", queued: "Queue", settings: "Settings", damaged: "Damaged files", health: "Checks", profiles: "Profiles"}[m.at]
 }
 
 func (m *model) empty() string {
@@ -494,6 +498,24 @@ func (m *model) rows() []row {
 			}
 			out = append(out, row{title: r.Check, detail: d, bad: r.State == doctor.Fail})
 		}
+	case profiles:
+		pick := func(n string) func() tea.Cmd {
+			return func() tea.Cmd {
+				m.profile = n
+				if n == "" {
+					n = "your normal settings"
+				}
+				m.say("Using " + n + " for what you add next")
+				return m.open(home)
+			}
+		}
+		out = append(out, row{title: "Normal", detail: "Your settings as they are", act: pick("")})
+		for _, n := range m.cfg.ProfileNames() {
+			out = append(out, row{title: n, detail: m.cfg.Describe(n), act: pick(n)})
+		}
+		if len(out) == 1 {
+			out[0].detail += ". Make a profile with: iris config set quality 1080p --profile laptop"
+		}
 	case damaged:
 		out = append(out, row{title: "Replace them all", detail: "Old files stay until the new ones are complete", act: func() tea.Cmd { return m.repair(m.broken) }})
 		for _, d := range m.broken {
@@ -525,6 +547,9 @@ func (m *model) counts() string {
 
 func describe(it queue.Item) string {
 	d := map[queue.State]string{queue.Running: "Downloading", queue.Waiting: "Waiting", queue.Failed: "Failed"}[it.State]
+	if it.Profile != "" {
+		d += ", " + it.Profile + " profile"
+	}
 	if it.Seasons != "" {
 		d += ", season " + it.Seasons
 	}
@@ -591,7 +616,12 @@ func (m *model) edit(f config.Field, next func() tea.Cmd) {
 }
 
 func (m *model) runner() *job.Runner {
-	r, err := m.newRunner(m.cfg, nil)
+	c, err := m.cfg.With(m.profile)
+	if err != nil {
+		m.fail(err)
+		return nil
+	}
+	r, err := m.newRunner(c, nil)
 	if err != nil {
 		m.fail(err)
 		return nil
@@ -664,7 +694,7 @@ func (m *model) add(x tmdb.Media, it queue.Item) {
 }
 
 func (m *model) put(x tmdb.Media, it queue.Item) error {
-	it.Kind, it.TMDB, it.Title = x.Kind, x.ID, x.Name()
+	it.Kind, it.TMDB, it.Title, it.Profile = x.Kind, x.ID, x.Name(), m.profile
 	_, err := m.q.Add(it)
 	return err
 }
@@ -719,10 +749,14 @@ func (m *model) update() tea.Cmd {
 }
 
 func (m *model) check() tea.Cmd {
-	dir := m.cfg.DownloadDir
+	c, err := m.cfg.With(m.profile)
+	if err != nil {
+		m.fail(err)
+		return nil
+	}
 	m.busy = "Checking files"
 	return func() tea.Msg {
-		ds, err := job.Check(dir)
+		ds, err := job.Check(c.DownloadDir)
 		return brokenMsg{ds, err}
 	}
 }

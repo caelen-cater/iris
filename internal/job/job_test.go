@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
@@ -123,5 +124,20 @@ func TestPriorityCount(t *testing.T) {
 	o, most := rec.take()
 	if len(o) != 6 || !slices.Equal(o[:3], []string{"1+0", "2+0", "3+0"}) || o[3][2:] != "0" || most != 3 {
 		t.Errorf("order %v, %d at once", o, most)
+	}
+}
+
+func TestProfileChangesTheRun(t *testing.T) {
+	r, _ := show(t, 4)
+	other := t.TempDir()
+	r.Cfg.Profiles = map[string]map[string]any{"laptop": {"download_dir": filepath.Join(other, "l"), "priority": int64(0)}}
+	if err := r.Run(context.Background(), Request{Kind: tmdb.TV, ID: 1, Episodes: "1", Seasons: "1", Profile: "laptop"}); err != nil {
+		t.Fatal(err)
+	}
+	if ps, _ := filepath.Glob(filepath.Join(other, "l", "*", "*", "*.mp4")); len(ps) != 1 {
+		t.Error("ignored the profile's folder")
+	}
+	if err := r.Run(context.Background(), Request{Kind: tmdb.TV, ID: 1, Profile: "gone"}); err == nil || !strings.Contains(err.Error(), "laptop") {
+		t.Error(err)
 	}
 }

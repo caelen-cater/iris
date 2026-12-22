@@ -99,3 +99,16 @@ func TestParallelAdds(t *testing.T) {
 		t.Errorf("%d of 30 survived, %v", len(seen), err)
 	}
 }
+
+func TestProfilesQueueSeparately(t *testing.T) {
+	t.Setenv("XDG_STATE_HOME", t.TempDir())
+	q, err := Open()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i, p := range []string{"", "tv", "tv"} {
+		if _, err := q.Add(Item{Kind: tmdb.Movie, TMDB: 1, Profile: p}); (err == nil) != (i < 2) {
+			t.Errorf("profile %q: %v", p, err)
+		}
+	}
+}

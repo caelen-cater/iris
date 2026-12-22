@@ -213,3 +213,21 @@ func TestUpdate(t *testing.T) {
 		t.Errorf("%s %q", m.note, b)
 	}
 }
+
+func TestProfile(t *testing.T) {
+	m, url := newTest(t)
+	setUp(t, m, url)
+	m.cfg.SetProfile("tv", "quality", "4k")
+	press(m, "/profile", "enter")
+	if s := m.render(); !strings.Contains(s, "quality=4k") {
+		t.Error(s)
+	}
+	press(m, "down", "enter")
+	if s := m.render(); !strings.Contains(s, "tv profile") {
+		t.Error(s)
+	}
+	press(m, "film", "enter", "enter")
+	if items, _ := m.q.Items(); len(items) != 1 || items[0].Profile != "tv" {
+		t.Errorf("%+v", items)
+	}
+}

@@ -13,22 +13,23 @@ import (
 )
 
 type Config struct {
-	DownloadDir    string `toml:"download_dir"`
-	DownloadingDir string `toml:"downloading_dir"`
-	Quality        string `toml:"quality"`
-	HDR            string `toml:"hdr"`
-	Codecs         string `toml:"codecs"`
-	Parallel       int    `toml:"parallel"`
-	Priority       int    `toml:"priority"`
-	Audio          string `toml:"audio_languages"`
-	Subtitles      string `toml:"subtitle_languages"`
-	SpeedLimit     string `toml:"speed_limit"`
-	SpeedHours     string `toml:"speed_limit_hours"`
-	ServiceURL     string `toml:"service_url"`
-	TMDBToken      string `toml:"tmdb_token"`
-	RDKey          string `toml:"rd_key"`
-	Proxy          string `toml:"proxy"`
-	SFTP           SFTP   `toml:"sftp"`
+	DownloadDir    string                    `toml:"download_dir"`
+	DownloadingDir string                    `toml:"downloading_dir"`
+	Quality        string                    `toml:"quality"`
+	HDR            string                    `toml:"hdr"`
+	Codecs         string                    `toml:"codecs"`
+	Parallel       int                       `toml:"parallel"`
+	Priority       int                       `toml:"priority"`
+	Audio          string                    `toml:"audio_languages"`
+	Subtitles      string                    `toml:"subtitle_languages"`
+	SpeedLimit     string                    `toml:"speed_limit"`
+	SpeedHours     string                    `toml:"speed_limit_hours"`
+	ServiceURL     string                    `toml:"service_url"`
+	TMDBToken      string                    `toml:"tmdb_token"`
+	RDKey          string                    `toml:"rd_key"`
+	Proxy          string                    `toml:"proxy"`
+	SFTP           SFTP                      `toml:"sftp"`
+	Profiles       map[string]map[string]any `toml:"profiles,omitempty"`
 }
 
 type SFTP struct {
@@ -86,6 +87,11 @@ func Load() (Config, error) {
 	for _, f := range Fields {
 		if err := f.Set(&c, f.Get(c)); err != nil {
 			return c, fmt.Errorf("%s: %s: %w", p, f.Key, err)
+		}
+	}
+	for _, n := range c.ProfileNames() {
+		if _, err := c.With(n); err != nil {
+			return c, fmt.Errorf("%s: %w", p, err)
 		}
 	}
 	return c, nil

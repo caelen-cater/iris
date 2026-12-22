@@ -17,32 +17,34 @@ type Field struct {
 	Key    string
 	Help   string
 	Secret bool
-	ptr    func(*Config) any
-	check  func(string) error
+	// Can be different in a profile
+	Profile bool
+	ptr     func(*Config) any
+	check   func(string) error
 }
 
 var Fields = []Field{
 	{Key: "tmdb_token", Help: "TMDB read token or API key", Secret: true, ptr: func(c *Config) any { return &c.TMDBToken }},
 	{Key: "rd_key", Help: "Real-Debrid API key", Secret: true, ptr: func(c *Config) any { return &c.RDKey }},
 	{Key: "service_url", Help: "Where Iris looks for media", ptr: func(c *Config) any { return &c.ServiceURL }, check: checkURL},
-	{Key: "download_dir", Help: "Where files are saved", ptr: func(c *Config) any { return &c.DownloadDir }, check: notEmpty},
-	{Key: "downloading_dir", Help: "Unfinished files, or empty for Downloading next to your library", ptr: func(c *Config) any { return &c.DownloadingDir }},
-	{Key: "quality", Help: "best, 4k, 1080p, 720p and so on", ptr: func(c *Config) any { return &c.Quality }, check: func(s string) error {
+	{Key: "download_dir", Help: "Where files are saved", Profile: true, ptr: func(c *Config) any { return &c.DownloadDir }, check: notEmpty},
+	{Key: "downloading_dir", Help: "Unfinished files, or empty for Downloading next to your library", Profile: true, ptr: func(c *Config) any { return &c.DownloadingDir }},
+	{Key: "quality", Help: "best, 4k, 1080p, 720p and so on", Profile: true, ptr: func(c *Config) any { return &c.Quality }, check: func(s string) error {
 		_, err := ParseQuality(s)
 		return err
 	}},
-	{Key: "hdr", Help: "yes, no or a list in order like dv, hdr10, or empty for either", ptr: func(c *Config) any { return &c.HDR }, check: func(s string) error {
+	{Key: "hdr", Help: "yes, no or a list in order like dv, hdr10, or empty for either", Profile: true, ptr: func(c *Config) any { return &c.HDR }, check: func(s string) error {
 		_, err := video.ParseHDR(s)
 		return err
 	}},
-	{Key: "codecs", Help: "Preferred codecs in order, like av1, hevc, h264", ptr: func(c *Config) any { return &c.Codecs }, check: func(s string) error {
+	{Key: "codecs", Help: "Preferred codecs in order, like av1, hevc, h264", Profile: true, ptr: func(c *Config) any { return &c.Codecs }, check: func(s string) error {
 		_, err := video.ParseCodecs(s)
 		return err
 	}},
 	{Key: "parallel", Help: "How many downloads run at once", ptr: func(c *Config) any { return &c.Parallel }, check: between(1, 20)},
-	{Key: "priority", Help: "Episodes to finish before the rest of a show starts, 0 for none", ptr: func(c *Config) any { return &c.Priority }, check: between(0, 1000)},
-	{Key: "audio_languages", Help: "Preferred audio in order, like en, ja", ptr: func(c *Config) any { return &c.Audio }, check: languages},
-	{Key: "subtitle_languages", Help: "Preferred subtitles in order, like en", ptr: func(c *Config) any { return &c.Subtitles }, check: languages},
+	{Key: "priority", Help: "Episodes to finish before the rest of a show starts, 0 for none", Profile: true, ptr: func(c *Config) any { return &c.Priority }, check: between(0, 1000)},
+	{Key: "audio_languages", Help: "Preferred audio in order, like en, ja", Profile: true, ptr: func(c *Config) any { return &c.Audio }, check: languages},
+	{Key: "subtitle_languages", Help: "Preferred subtitles in order, like en", Profile: true, ptr: func(c *Config) any { return &c.Subtitles }, check: languages},
 	{Key: "speed_limit", Help: "Shared by all downloads, like 10MB/s", ptr: func(c *Config) any { return &c.SpeedLimit }, check: func(s string) error {
 		_, err := throttle.ParseRate(s)
 		return err

@@ -44,6 +44,7 @@ type Request struct {
 	Seasons  string
 	Episodes string
 	Quality  string
+	Profile  string
 	// Episodes to finish before the rest, nil for the setting
 	Priority *int
 	// Look everything up but save nothing
@@ -152,6 +153,15 @@ func OnlyOpen(err error) bool {
 }
 
 func (r *Runner) Run(ctx context.Context, q Request) error {
+	c := *r
+	var err error
+	if c.Cfg, err = r.Cfg.With(q.Profile); err != nil {
+		return err
+	}
+	return c.run(ctx, q)
+}
+
+func (r *Runner) run(ctx context.Context, q Request) error {
 	quality := q.Quality
 	if quality == "" {
 		quality = r.Cfg.Quality

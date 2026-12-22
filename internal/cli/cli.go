@@ -51,6 +51,8 @@ type app struct {
 	in   io.Reader
 	out  io.Writer
 	json bool
+	// Profile from the command line
+	profile string
 	// Swapped in tests
 	newRunner func(config.Config, func(job.Event)) (*job.Runner, error)
 	newDoctor func(config.Config) (*doctor.Doctor, error)
@@ -133,22 +135,30 @@ func (a *app) root(version string) *cobra.Command {
 				if _, err := a.load(); err != nil {
 					return err
 				}
-				return tui.Run(c.Context(), version)
+				return tui.Run(c.Context(), version, a.profile)
 			}
 			return c.Help()
 		},
 	}
 	root.PersistentFlags().BoolVar(&a.json, "json", false, "one JSON object per line")
-	root.AddCommand(a.setup(), a.doctor(), a.search(), a.get(), a.add(), a.queue(), a.missing(), a.check(), a.notices(), a.config(), a.worker(), a.update(version))
+	a.profileFlag(root)
+	root.AddCommand(a.setup(), a.doctor(), a.search(), a.get(), a.add(), a.queue(), a.missing(), a.check(), a.notices(), a.profiles(), a.config(), a.worker(), a.update(version))
 	return root
 }
 
 func (a *app) load() (config.Config, error) {
 	c, err := config.Load()
+	if err == nil {
+		c, err = c.With(a.profile)
+	}
 	if err != nil {
 		return c, setup{err}
 	}
 	return c, nil
+}
+
+func (a *app) profileFlag(c *cobra.Command) {
+	c.Flags().StringVarP(&a.profile, "profile", "p", "", "use a saved set of settings")
 }
 
 func (a *app) runner(on func(job.Event)) (*job.Runner, error) {
@@ -295,6 +305,7 @@ func (a *app) get() *cobra.Command {
 		},
 	}
 	p.flags(c)
+	a.profileFlag(c)
 	c.Flags().BoolVar(&dry, "dry-run", false, dryHelp)
 	c.Flags().StringVarP(&output, "output", "o", "", "exact file to write, for one film or episode")
 	return c
@@ -355,7 +366,7 @@ func (a *app) add() *cobra.Command {
 				return err
 			}
 			it, err := q.Add(queue.Item{Kind: k, TMDB: id, Title: m.Name(), Seasons: p.seasons, Episodes: p.episodes,
-				Quality: p.quality, Priority: first})
+				Quality: p.quality, Profile: a.profile, Priority: first})
 			if err != nil {
 				return fmt.Errorf("%s: %w", m.Name(), err)
 			}
@@ -370,6 +381,7 @@ func (a *app) add() *cobra.Command {
 		},
 	}
 	p.flags(c)
+	a.profileFlag(c)
 	return c
 }
 
@@ -431,6 +443,9 @@ func (a *app) queue() *cobra.Command {
 
 func detail(it queue.Item) string {
 	var d []string
+	if it.Profile != "" {
+		d = append(d, "profile "+it.Profile)
+	}
 	if it.Seasons != "" {
 		d = append(d, "season "+it.Seasons)
 	}
@@ -530,6 +545,7 @@ func (a *app) missing() *cobra.Command {
 		},
 	}
 	c.Flags().BoolVar(&dry, "dry-run", false, dryHelp)
+	a.profileFlag(c)
 	return c
 }
 
@@ -573,6 +589,7 @@ func (a *app) check() *cobra.Command {
 			return nil
 		},
 	}
+	a.profileFlag(c)
 	c.Flags().BoolVar(&fix, "fix", false, "download damaged files again, the old one stays until the new one is complete")
 	return c
 }
@@ -616,15 +633,16 @@ func (a *app) notices() *cobra.Command {
 
 func (a *app) config() *cobra.Command {
 	set := &cobra.Command{Use: "set <setting> [value]", Short: "Change a setting, leave the value out to type it privately", Args: cobra.RangeArgs(1, 2),
-		Example: "  iris config set quality 4k",
+		Example: "  iris config set quality 4k\n  iris config set quality 1080p --profile laptop",
 		RunE: func(c *cobra.Command, args []string) error {
 			f, err := config.FindField(args[0])
 			if err != nil {
 				return setup{err}
 			}
-			cfg, err := a.load()
+			// Leave the profile out so its settings don't end up in the normal ones
+			cfg, err := config.Load()
 			if err != nil {
-				return err
+				return setup{err}
 			}
 			var v string
 			if len(args) == 2 {
@@ -632,11 +650,17 @@ func (a *app) config() *cobra.Command {
 			} else if v, err = ask(f.Key); err != nil {
 				return err
 			}
-			if err := f.Set(&cfg, v); err != nil {
+			if a.profile != "" {
+				err = cfg.SetProfile(a.profile, f.Key, v)
+			} else {
+				err = f.Set(&cfg, v)
+			}
+			if err != nil {
 				return setup{err}
 			}
 			return cfg.Save()
 		}}
+	a.profileFlag(set)
 	c := &cobra.Command{Use: "config", Short: "Show settings, with keys hidden", Args: cobra.NoArgs,
 		RunE: func(*cobra.Command, []string) error {
 			cfg, err := a.load()
@@ -669,6 +693,7 @@ func (a *app) config() *cobra.Command {
 				return err
 			}},
 	)
+	a.profileFlag(c)
 	return c
 }
 

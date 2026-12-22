@@ -65,9 +65,13 @@ func (m *model) render() string {
 }
 
 func (m *model) header() []string {
-	name := bold.Render("Iris") + "  " + dim.Render(m.version)
+	version := m.version
+	if m.profile != "" {
+		version += "  " + m.profile + " profile"
+	}
+	name := bold.Render("Iris") + "  " + dim.Render(version)
 	if m.h < 22 || m.w < 60 {
-		return []string{" " + strong.Render("iris") + "  " + dim.Render(m.version) + "  " + m.status(), ""}
+		return []string{" " + strong.Render("iris") + "  " + dim.Render(version) + "  " + m.status(), ""}
 	}
 	out := []string{""}
 	for i, l := range logo {

@@ -38,6 +38,7 @@ type Item struct {
 	Seasons  string    `json:"seasons,omitempty"`
 	Episodes string    `json:"episodes,omitempty"`
 	Quality  string    `json:"quality,omitempty"`
+	Profile  string    `json:"profile,omitempty"`
 	Priority *int      `json:"priority,omitempty"`
 	State    State     `json:"state"`
 	Tries    int       `json:"tries,omitempty"`
@@ -47,7 +48,7 @@ type Item struct {
 }
 
 func (i Item) same(o Item) bool {
-	return i.Kind == o.Kind && i.TMDB == o.TMDB && i.Seasons == o.Seasons && i.Episodes == o.Episodes
+	return i.Kind == o.Kind && i.TMDB == o.TMDB && i.Seasons == o.Seasons && i.Episodes == o.Episodes && i.Profile == o.Profile
 }
 
 // Time between automatic retries

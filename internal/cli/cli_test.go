@@ -333,6 +333,41 @@ func TestPriority(t *testing.T) {
 	}
 }
 
+func TestProfiles(t *testing.T) {
+	e := newEnv(t)
+	e.configure()
+	other := filepath.Join(e.dir, "laptop")
+	for _, args := range [][]string{{"quality", "1080p"}, {"download_dir", other}} {
+		if code, _, err := e.run("config", "set", args[0], args[1], "--profile", "laptop"); code != 0 {
+			t.Fatal(err)
+		}
+	}
+	if _, out, _ := e.run("profiles"); !strings.Contains(out, "laptop") || !strings.Contains(out, "quality=1080p") {
+		t.Error(out)
+	}
+	if _, out, _ := e.run("get", "movie", "1", "--dry-run", "--profile", "laptop"); !strings.Contains(out, other) {
+		t.Error(out)
+	}
+	if code, _, err := e.run("get", "movie", "1", "-p", "nope"); code != 2 || !strings.Contains(err, "you have laptop") {
+		t.Errorf("%d %s", code, err)
+	}
+	_, out, _ := e.run("add", "movie", "1", "-p", "laptop", "--json")
+	var it queue.Item
+	if err := json.Unmarshal([]byte(out), &it); err != nil || it.Profile != "laptop" {
+		t.Errorf("%s %v", out, err)
+	}
+	// Normal settings shouldn't pick up the profile
+	if c, _ := config.Load(); c.Quality != "best" || c.DownloadDir != e.dir {
+		t.Error("profile leaked into the normal settings")
+	}
+	if code, _, _ := e.run("profiles", "remove", "laptop"); code != 0 {
+		t.Error("not removed")
+	}
+	if c, _ := config.Load(); len(c.Profiles) != 0 {
+		t.Error("still there")
+	}
+}
+
 func TestHelp(t *testing.T) {
 	e := newEnv(t)
 	for _, args := range [][]string{{"--help"}, {"help"}, {}} {
