@@ -21,6 +21,7 @@ import (
 
 	"github.com/caelen-cater/iris/internal/config"
 	"github.com/caelen-cater/iris/internal/doctor"
+	"github.com/caelen-cater/iris/internal/hook"
 	"github.com/caelen-cater/iris/internal/job"
 	"github.com/caelen-cater/iris/internal/netx"
 	"github.com/caelen-cater/iris/internal/notice"
@@ -53,6 +54,7 @@ type app struct {
 	json bool
 	// Profile from the command line
 	profile string
+	hooks   *hook.Runner
 	// Swapped in tests
 	newRunner func(config.Config, func(job.Event)) (*job.Runner, error)
 	newDoctor func(config.Config) (*doctor.Doctor, error)
@@ -63,6 +65,8 @@ type app struct {
 func Main(version string, args []string, out, errOut io.Writer) int {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
+	// A second Ctrl+C quits without waiting
+	context.AfterFunc(ctx, stop)
 	a := &app{in: os.Stdin, out: out, newRunner: job.New, newDoctor: doctor.New, install: service.Install, updates: update.New}
 	// Only mention updates to people, and the full-screen version does it by itself
 	if len(args) > 0 && args[0] != "update" && !slices.Contains(args, "--json") && errOut == os.Stderr && term.IsTerminal(int(os.Stderr.Fd())) {
@@ -72,11 +76,12 @@ func Main(version string, args []string, out, errOut io.Writer) int {
 }
 
 func run(ctx context.Context, a *app, version string, args []string, errOut io.Writer) int {
-	ran := false
+	ran, errOut := false, io.Writer(&shared{Writer: errOut})
 	root := a.root(version)
 	root.SetArgs(args)
 	root.SetOut(a.out)
 	root.SetErr(errOut)
+	off := root.PersistentFlags().Bool("no-hooks", false, "don't run any hooks this time")
 	debug := root.PersistentFlags().Bool("debug", false, "show each connection, without keys or links")
 	defer netx.Debug(nil)
 	root.PersistentPreRun = func(*cobra.Command, []string) {
@@ -84,7 +89,12 @@ func run(ctx context.Context, a *app, version string, args []string, errOut io.W
 		if *debug {
 			netx.Debug(a.debugTo(errOut))
 		}
+		if !*off {
+			a.hooks = hook.New(a.warn(errOut))
+		}
 	}
+	// Let hooks finish before leaving
+	defer func() { a.hooks.Wait() }()
 	err := root.ExecuteContext(ctx)
 	if err == nil {
 		return 0
@@ -135,7 +145,7 @@ func (a *app) root(version string) *cobra.Command {
 				if _, err := a.load(); err != nil {
 					return err
 				}
-				return tui.Run(c.Context(), version, a.profile)
+				return tui.Run(c.Context(), version, a.profile, a.hooks)
 			}
 			return c.Help()
 		},
@@ -169,7 +179,11 @@ func (a *app) runner(on func(job.Event)) (*job.Runner, error) {
 	if m := c.Missing(); len(m) > 0 {
 		return nil, setup{fmt.Errorf("%s not set, run: iris setup", strings.Join(m, ", "))}
 	}
-	return a.newRunner(c, on)
+	r, err := a.newRunner(c, on)
+	if err == nil {
+		r.Hooks = a.hooks
+	}
+	return r, err
 }
 
 func (a *app) table(rows [][]string) {
@@ -370,6 +384,7 @@ func (a *app) add() *cobra.Command {
 			if err != nil {
 				return fmt.Errorf("%s: %w", m.Name(), err)
 			}
+			a.hooks.Fire(it.Hook(m))
 			if a.json {
 				return a.object(it)
 			}
@@ -477,7 +492,7 @@ func (a *app) work(ctx context.Context, drain bool) error {
 	}
 	p := newPrinter(a.out, a.json)
 	w := worker.New(q, c.Parallel)
-	w.On = p.event
+	w.On, w.Hooks = p.event, a.hooks
 	w.Runner = func(on func(job.Event)) (*job.Runner, error) { return a.runner(on) }
 	ctx, stop := context.WithCancelCause(ctx)
 	defer stop(nil)
@@ -738,6 +753,9 @@ func (a *app) worker() *cobra.Command {
 				fmt.Fprintf(a.out, "running=%t installed=%t\n", up, service.Installed())
 				if up && s.Problem != "" {
 					fmt.Fprintf(a.out, "problem=%q\n", s.Problem)
+				}
+				if up && s.Warning != "" {
+					fmt.Fprintf(a.out, "warning=%q\n", s.Warning)
 				}
 				for _, x := range s.Active {
 					if up {

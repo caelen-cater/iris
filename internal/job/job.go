@@ -18,6 +18,7 @@ import (
 
 	"github.com/caelen-cater/iris/internal/config"
 	"github.com/caelen-cater/iris/internal/download"
+	"github.com/caelen-cater/iris/internal/hook"
 	"github.com/caelen-cater/iris/internal/lang"
 	"github.com/caelen-cater/iris/internal/library"
 	"github.com/caelen-cater/iris/internal/netx"
@@ -47,6 +48,8 @@ type Request struct {
 	Profile  string
 	// Episodes to finish before the rest, nil for the setting
 	Priority *int
+	// Name to use if TMDB can't be reached
+	Title string
 	// Look everything up but save nothing
 	DryRun bool
 	// Exact path for a single file
@@ -90,6 +93,9 @@ type Runner struct {
 	// Gap between checks and total time for files Real-Debrid is still getting
 	PendingGap, PendingFor time.Duration
 	On                     func(Event)
+	Hooks                  *hook.Runner
+	// Something else will try again if this fails
+	Retries bool
 }
 
 func New(c config.Config, on func(Event)) (*Runner, error) {
@@ -127,6 +133,7 @@ type target struct {
 	base  string
 	out   string // Exact path instead of base
 	ep    *tmdb.Episode
+	life  *life
 }
 
 type Failures struct {
@@ -153,15 +160,20 @@ func OnlyOpen(err error) bool {
 }
 
 func (r *Runner) Run(ctx context.Context, q Request) error {
+	m := tmdb.Media{Kind: q.Kind, ID: q.ID, Title: q.Title}
 	c := *r
 	var err error
-	if c.Cfg, err = r.Cfg.With(q.Profile); err != nil {
-		return err
+	if c.Cfg, err = r.Cfg.With(q.Profile); err == nil {
+		err = c.run(ctx, q, &m)
 	}
-	return c.run(ctx, q)
+	var f Failures
+	if err != nil && ctx.Err() == nil && !q.DryRun && !errors.As(err, &f) && !errors.Is(err, ErrBusy) {
+		r.follow(m, nil).failed(err)
+	}
+	return err
 }
 
-func (r *Runner) run(ctx context.Context, q Request) error {
+func (r *Runner) run(ctx context.Context, q Request, media *tmdb.Media) error {
 	quality := q.Quality
 	if quality == "" {
 		quality = r.Cfg.Quality
@@ -182,6 +194,7 @@ func (r *Runner) run(ctx context.Context, q Request) error {
 	if err != nil {
 		return err
 	}
+	*media = m
 	if m.IMDB == "" {
 		return fmt.Errorf("TMDB has no IMDb ID for %s, so it can't be looked up", m.Title)
 	}
@@ -204,6 +217,9 @@ func (r *Runner) run(ctx context.Context, q Request) error {
 	if q.DryRun {
 		return r.plan(ctx, s, m, todo, want)
 	}
+	for i := range todo {
+		todo[i].life = r.follow(m, todo[i].ep)
+	}
 	errs := make([]error, len(todo))
 	ctx, halt := context.WithCancelCause(ctx)
 	defer halt(nil)
@@ -211,6 +227,7 @@ func (r *Runner) run(ctx context.Context, q Request) error {
 		t := todo[i]
 		fetched, err := r.one(ctx, s, m, t, want, first)
 		if ctx.Err() != nil {
+			t.life.stopped()
 			return false
 		}
 		before := errs[i]
@@ -226,6 +243,7 @@ func (r *Runner) run(ctx context.Context, q Request) error {
 			r.On(Event{Status: Waiting, Label: t.label, Note: err.Error()})
 		case err != nil:
 			r.On(Event{Status: Broken, Label: t.label, Note: err.Error()})
+			t.life.failed(err)
 		}
 		return fetched
 	}
@@ -264,7 +282,9 @@ func (r *Runner) run(ctx context.Context, q Request) error {
 		}
 		if time.Since(start)+r.PendingGap > r.PendingFor {
 			for _, i := range later {
-				r.On(Event{Status: Broken, Label: todo[i].label, Note: errors.Unwrap(errs[i]).Error()})
+				why := errors.Unwrap(errs[i])
+				r.On(Event{Status: Broken, Label: todo[i].label, Note: why.Error()})
+				todo[i].life.failed(why)
 			}
 			break
 		}
@@ -438,12 +458,14 @@ func (r *Runner) one(ctx context.Context, s store, m tmdb.Media, t target, want 
 	defer r.Slots.give()
 
 	file := have.Path // Reuse file from a failed upload
-	if !ok {
-		if file, err = r.fetch(ctx, m, t, want); err != nil {
-			return false, err
-		}
+	if ok {
+		t.life.reuse()
+		t.life.complete(file)
+	} else if file, err = r.fetch(ctx, m, t, want); err != nil {
+		return false, err
 	}
 	if s.conn == nil {
+		t.life.finished(file)
 		r.On(Event{Status: Saved, Label: t.label, Note: file})
 		return true, nil
 	}
@@ -460,6 +482,7 @@ func (r *Runner) one(ctx context.Context, s store, m tmdb.Media, t target, want 
 	if err := os.Remove(file); err != nil {
 		return false, err
 	}
+	t.life.finished(dest)
 	r.On(Event{Status: Saved, Label: t.label, Note: dest})
 	return true, nil
 }
@@ -485,7 +508,9 @@ func (r *Runner) fetch(ctx context.Context, m tmdb.Media, t target, want source.
 	work := filepath.Join(dir, filepath.Base(t.base))
 	request := fmt.Sprint(want.Height, want.HDR, want.Codecs, want.Audio, want.Subs, t.base)
 	file, ok := download.Finished(work, request)
-	if !ok {
+	if ok {
+		t.life.reuse()
+	} else {
 		r.On(Event{Status: Starting, Label: t.label, Total: -1})
 		err = r.streams(ctx, m, t, want, download.Unfinished(work, request), func(st source.Stream, runtime time.Duration) (err error) {
 			file, err = r.stream(ctx, st, t, work, request, runtime)
@@ -499,7 +524,14 @@ func (r *Runner) fetch(ctx context.Context, m tmdb.Media, t target, want source.
 	if to == "" {
 		to = t.base + filepath.Ext(file)
 	}
-	return to, download.Move(work, request, to)
+	if err := download.Move(work, request, to); err != nil {
+		if errors.Is(err, download.ErrOpen) {
+			t.life.complete(file)
+		}
+		return "", err
+	}
+	t.life.complete(to)
+	return to, nil
 }
 
 // Name a stream so it can be picked again to resume
@@ -629,6 +661,9 @@ func (r *Runner) stream(ctx context.Context, st source.Stream, t target, base, r
 	if h := st.Height(); h > 0 {
 		e.Quality = fmt.Sprintf("%dp", h)
 	}
+	if t.life != nil {
+		t.life.runtime = runtime
+	}
 	from := ""
 	return r.Get.Fetch(ctx, st.URL, base, download.Options{
 		For:    request,
@@ -637,10 +672,12 @@ func (r *Runner) stream(ctx context.Context, st source.Stream, t target, base, r
 		Progress: func(file string, d, n int64) {
 			e.Status, e.Note, e.File, e.Done, e.Total = Fetching, "", file, d, n
 			r.On(e)
+			t.life.progress(file, e.Quality, d, n)
 		},
 		Waiting: func(err error) {
 			e.Status, e.Note = Waiting, err.Error()
 			r.On(e)
+			t.life.waiting()
 		},
 		Check: func(file string) error {
 			n, ok, err := notice.Identify(file, from, t.label, runtime)
@@ -744,11 +781,14 @@ func (r *Runner) Repair(ctx context.Context, d Damaged) error {
 	if !d.Movie {
 		t.ep = &tmdb.Episode{Season: d.Season, Number: d.Episode}
 	}
+	t.life = r.follow(m, t.ep)
 	p, err := r.fetch(ctx, m, t, want)
 	if ctx.Err() != nil {
+		t.life.stopped()
 		return ctx.Err()
 	}
 	if err != nil {
+		t.life.failed(err)
 		return err
 	}
 	if p != d.Path {
@@ -756,6 +796,7 @@ func (r *Runner) Repair(ctx context.Context, d Damaged) error {
 			return err
 		}
 	}
+	t.life.finished(p)
 	r.On(Event{Status: Saved, Label: t.label, Note: "replaced"})
 	return nil
 }

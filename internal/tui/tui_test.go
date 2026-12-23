@@ -18,6 +18,7 @@ import (
 
 	"github.com/caelen-cater/iris/internal/config"
 	"github.com/caelen-cater/iris/internal/doctor"
+	"github.com/caelen-cater/iris/internal/hook"
 	"github.com/caelen-cater/iris/internal/job"
 	"github.com/caelen-cater/iris/internal/queue"
 	"github.com/caelen-cater/iris/internal/tmdb"
@@ -229,5 +230,23 @@ func TestProfile(t *testing.T) {
 	press(m, "film", "enter", "enter")
 	if items, _ := m.q.Items(); len(items) != 1 || items[0].Profile != "tv" {
 		t.Errorf("%+v", items)
+	}
+}
+
+func TestHooks(t *testing.T) {
+	m, url := newTest(t)
+	setUp(t, m, url)
+	log := filepath.Join(t.TempDir(), "log")
+	m.cfg.Hooks = map[string][]string{"added": {"echo $IRIS_TITLE > " + log + "; exit 1"}}
+	m.cfg.Save()
+	m.hooks = hook.New(nil)
+	press(m, "film", "enter", "enter")
+	m.hooks.Wait()
+	if b, _ := os.ReadFile(log); string(b) != "Film\n" {
+		t.Errorf("%q", b)
+	}
+	m.refresh()
+	if !m.bad || !strings.Contains(m.render(), "added hook failed") {
+		t.Error(m.render())
 	}
 }

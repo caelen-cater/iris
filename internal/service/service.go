@@ -54,7 +54,7 @@ func Install() error {
 		return err
 	}
 	env := map[string]string{}
-	for _, k := range []string{"IRIS_CONFIG", "XDG_CONFIG_HOME", "XDG_STATE_HOME", "SSH_AUTH_SOCK"} {
+	for _, k := range []string{"IRIS_CONFIG", "XDG_CONFIG_HOME", "XDG_STATE_HOME", "SSH_AUTH_SOCK", "PATH"} {
 		if v := os.Getenv(k); v != "" {
 			env[k] = v
 		}

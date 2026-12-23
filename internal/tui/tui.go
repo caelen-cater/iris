@@ -16,6 +16,7 @@ import (
 
 	"github.com/caelen-cater/iris/internal/config"
 	"github.com/caelen-cater/iris/internal/doctor"
+	"github.com/caelen-cater/iris/internal/hook"
 	"github.com/caelen-cater/iris/internal/job"
 	"github.com/caelen-cater/iris/internal/queue"
 	"github.com/caelen-cater/iris/internal/service"
@@ -66,6 +67,9 @@ type model struct {
 	updates   update.Client
 	newer     string
 	profile   string
+	hooks     *hook.Runner
+	// Last hook warning shown
+	warned string
 
 	at        screen
 	cur       int
@@ -118,14 +122,17 @@ type (
 	}
 )
 
-func Run(ctx context.Context, version, profile string) error {
+func Run(ctx context.Context, version, profile string, hooks *hook.Runner) error {
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	m, err := newModel(ctx, version, job.New)
 	if err != nil {
 		return err
 	}
-	m.profile = profile
+	m.profile, m.hooks = profile, hooks
+	// Printing would break up the screen
+	warn := hooks.Swap(nil)
+	defer hooks.Swap(warn)
 	_, err = tea.NewProgram(m, tea.WithContext(ctx)).Run()
 	// Let running downloads save their place
 	cancel()
@@ -154,6 +161,9 @@ func newModel(ctx context.Context, version string, nr func(config.Config, func(j
 	in.Focus()
 	m := &model{ctx: ctx, version: version, cfg: c, q: q, newRunner: nr, newDoctor: doctor.New, updates: u, in: in, speeds: map[string]speed{}, w: 80, h: 24}
 	m.reset()
+	// Skip a warning from before this opened
+	s, _ := worker.Current()
+	m.warned = s.Warning
 	m.refresh()
 	return m, nil
 }
@@ -180,6 +190,7 @@ func (m *model) work() tea.Cmd {
 		}
 		return m.newRunner(c, on)
 	}
+	w.Hooks = m.hooks
 	m.wg.Add(1)
 	return func() tea.Msg {
 		defer m.wg.Done()
@@ -194,6 +205,13 @@ func (m *model) refresh() {
 	}
 	m.installed = service.Installed()
 	m.state, m.up = worker.Current()
+	for _, w := range []string{m.hooks.Warning(), m.state.Warning} {
+		if w != "" && w != m.warned {
+			m.warned = w
+			m.fail(errors.New(w))
+			break
+		}
+	}
 	now := time.Now()
 	seen := map[string]speed{}
 	for _, a := range m.state.Active {
@@ -626,6 +644,7 @@ func (m *model) runner() *job.Runner {
 		m.fail(err)
 		return nil
 	}
+	r.Hooks = m.hooks
 	r.TMDB.Patience = 0
 	return r
 }
@@ -696,6 +715,9 @@ func (m *model) add(x tmdb.Media, it queue.Item) {
 func (m *model) put(x tmdb.Media, it queue.Item) error {
 	it.Kind, it.TMDB, it.Title, it.Profile = x.Kind, x.ID, x.Name(), m.profile
 	_, err := m.q.Add(it)
+	if err == nil {
+		m.hooks.Fire(it.Hook(x))
+	}
 	return err
 }
 

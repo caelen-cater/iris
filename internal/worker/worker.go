@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/caelen-cater/iris/internal/config"
+	"github.com/caelen-cater/iris/internal/hook"
 	"github.com/caelen-cater/iris/internal/job"
 	"github.com/caelen-cater/iris/internal/queue"
 	"github.com/caelen-cater/iris/internal/throttle"
@@ -32,6 +33,7 @@ type Active struct {
 type State struct {
 	Active  []Active  `json:"active"`
 	Problem string    `json:"problem,omitempty"`
+	Warning string    `json:"warning,omitempty"`
 	At      time.Time `json:"at"`
 }
 
@@ -55,9 +57,10 @@ func Current() (State, bool) {
 }
 
 type board struct {
-	mu   sync.Mutex
-	s    State
-	last time.Time
+	mu    sync.Mutex
+	s     State
+	last  time.Time
+	hooks *hook.Runner
 }
 
 func (b *board) event(item int, e job.Event) {
@@ -96,6 +99,7 @@ func (b *board) write() {
 	}
 	b.last = time.Now()
 	b.s.At = b.last
+	b.s.Warning = b.hooks.Warning()
 	x, _ := json.Marshal(b.s)
 	if os.WriteFile(path+".tmp", x, 0o600) == nil {
 		os.Rename(path+".tmp", path)
@@ -109,6 +113,7 @@ type Worker struct {
 	Parallel int
 	Poll     time.Duration
 	On       func(job.Event)
+	Hooks    *hook.Runner
 }
 
 func New(q queue.Queue, parallel int) Worker {
@@ -138,7 +143,7 @@ func (w Worker) Run(ctx context.Context, drain bool) (failed int, err error) {
 	}()
 
 	slots := job.NewSlots(w.Parallel)
-	b := &board{}
+	b := &board{hooks: w.Hooks}
 	var onMu sync.Mutex
 	done := make(chan error)
 	running := 0
@@ -170,7 +175,7 @@ func (w Worker) Run(ctx context.Context, drain bool) (failed int, err error) {
 			if !ok {
 				break
 			}
-			*id, r.Slots = it.ID, slots
+			*id, r.Slots, r.Hooks, r.Retries = it.ID, slots, w.Hooks, !it.LastTry()
 			running++
 			go func() { done <- w.do(ctx, h, r, it) }()
 		}
@@ -191,15 +196,24 @@ func (w Worker) Run(ctx context.Context, drain bool) (failed int, err error) {
 			if err != nil {
 				failed++
 			}
+			if running == 0 && ctx.Err() == nil && w.empty() {
+				w.Hooks.Fire(hook.Details{Event: "queue-finished"})
+			}
 		case <-time.After(w.Poll):
 		}
 	}
 }
 
+// Failed items stay listed but nothing will happen to them
+func (w Worker) empty() bool {
+	items, err := w.Queue.Items()
+	return err == nil && !slices.ContainsFunc(items, func(it queue.Item) bool { return it.State != queue.Failed })
+}
+
 func (w Worker) do(ctx context.Context, h queue.Worker, r *job.Runner, it queue.Item) error {
 	err := r.Run(ctx, job.Request{
 		Kind: it.Kind, ID: it.TMDB, Seasons: it.Seasons, Episodes: it.Episodes,
-		Quality: it.Quality, Profile: it.Profile, Priority: it.Priority,
+		Quality: it.Quality, Profile: it.Profile, Priority: it.Priority, Title: it.Title,
 	})
 	if ctx.Err() != nil {
 		return errors.Join(ctx.Err(), h.PutBack(it.ID))

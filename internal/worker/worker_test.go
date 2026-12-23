@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/caelen-cater/iris/internal/config"
+	"github.com/caelen-cater/iris/internal/hook"
 	"github.com/caelen-cater/iris/internal/job"
 	"github.com/caelen-cater/iris/internal/queue"
 	"github.com/caelen-cater/iris/internal/tmdb"
@@ -153,5 +154,42 @@ func TestRepairKeepsOldFileOnFailure(t *testing.T) {
 	}
 	if _, err := os.Stat(bad); err != nil {
 		t.Error("deleted a file it couldn't replace")
+	}
+}
+
+func TestHooksFromTheWorker(t *testing.T) {
+	w, c, _ := setup(t)
+	log := filepath.Join(t.TempDir(), "log")
+	t.Setenv("IRIS_CONFIG", filepath.Join(t.TempDir(), "config.toml"))
+	add := "echo $IRIS_EVENT >> " + log
+	c.Hooks = map[string][]string{"finished": {add}, "failed": {add}, "queue-finished": {"sleep 0.1; " + add}}
+	c.Save()
+	w.Hooks = hook.New(nil)
+	run := func() string {
+		w.Run(context.Background(), true)
+		w.Hooks.Wait()
+		b, _ := os.ReadFile(log)
+		os.Remove(log)
+		return string(b)
+	}
+	w.Queue.Add(queue.Item{Kind: tmdb.Movie, TMDB: 1})
+	if got := run(); got != "finished\nqueue-finished\n" {
+		t.Errorf("%q", got)
+	}
+	// Film 2 fails but gets more tries
+	w.Queue.Add(queue.Item{Kind: tmdb.Movie, TMDB: 2})
+	if got := run(); got != "" {
+		t.Errorf("%q", got)
+	}
+	p := filepath.Join(os.Getenv("XDG_STATE_HOME"), "iris", "queue.json")
+	b, _ := os.ReadFile(p)
+	s := strings.Replace(string(b), `"tries": 1`, `"tries": 4`, 1)
+	i := strings.Index(s, `"retry_at": "`) + 13
+	os.WriteFile(p, []byte(s[:i]+"2000"+s[i+4:]), 0o600)
+	if got := run(); got != "failed\nqueue-finished\n" {
+		t.Errorf("%q", got)
+	}
+	if items, _ := w.Queue.Items(); len(items) != 1 || items[0].State != queue.Failed {
+		t.Errorf("%+v", items)
 	}
 }

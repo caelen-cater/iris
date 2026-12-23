@@ -13,6 +13,7 @@ import (
 	"github.com/gofrs/flock"
 
 	"github.com/caelen-cater/iris/internal/config"
+	"github.com/caelen-cater/iris/internal/hook"
 	"github.com/caelen-cater/iris/internal/tmdb"
 )
 
@@ -51,8 +52,18 @@ func (i Item) same(o Item) bool {
 	return i.Kind == o.Kind && i.TMDB == o.TMDB && i.Seasons == o.Seasons && i.Episodes == o.Episodes && i.Profile == o.Profile
 }
 
+// Hook gives the details for when this was added
+func (i Item) Hook(m tmdb.Media) hook.Details {
+	d := hook.For(m)
+	d.Event, d.Season, d.Episode, d.Quality = "added", i.Seasons, i.Episodes, i.Quality
+	return d
+}
+
 // Time between automatic retries
 var backoff = []time.Duration{5 * time.Minute, 30 * time.Minute, 3 * time.Hour, 24 * time.Hour}
+
+// LastTry is true if a failure now means giving up
+func (i Item) LastTry() bool { return i.Tries >= len(backoff) }
 
 type Queue struct{ dir string }
 
