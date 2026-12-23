@@ -368,6 +368,47 @@ func TestProfiles(t *testing.T) {
 	}
 }
 
+func TestHooks(t *testing.T) {
+	e := newEnv(t)
+	e.configure()
+	if _, out, _ := e.run("hooks", "list"); !strings.Contains(out, "no hooks yet") {
+		t.Error(out)
+	}
+	log := filepath.Join(t.TempDir(), "log")
+	c, _ := config.Load()
+	c.Hooks = map[string][]string{"finished": {"cat >> " + log, "exit 4"}, "added": {"cat >> " + log}}
+	c.Save()
+	if _, out, _ := e.run("hooks", "list"); strings.Count(out, "finished") != 2 || !strings.Contains(out, "exit 4") {
+		t.Error(out)
+	}
+	if code, out, _ := e.run("hooks", "test", "added"); code != 0 || !strings.Contains(out, "ok cat") {
+		t.Errorf("%d %s", code, out)
+	}
+	if code, out, _ := e.run("hooks", "test", "finished"); code != 1 || !strings.Contains(out, "failed exit 4") {
+		t.Errorf("%d %s", code, out)
+	}
+	for _, x := range []string{"failed", "nonsense"} {
+		if code, _, _ := e.run("hooks", "test", x); code != 2 {
+			t.Errorf("%s gave %d", x, code)
+		}
+	}
+	os.Remove(log)
+	e.run("add", "movie", "1", "--no-hooks")
+	if _, err := os.Stat(log); err == nil {
+		t.Error("--no-hooks ran one")
+	}
+	e.run("queue", "remove", "1")
+	e.run("add", "movie", "1")
+	code, _, errOut := e.run("get", "movie", "1", "--json")
+	b, _ := os.ReadFile(log)
+	if code != 0 || strings.Count(string(b), "\n") != 2 || !strings.Contains(string(b), `"title":"Film 1","year":"1960"`) || strings.Contains(string(b), "SECRETKEY") {
+		t.Errorf("%d %s", code, b)
+	}
+	if strings.Count(errOut, "\n") != 1 || !strings.Contains(errOut, `"event":"warning"`) {
+		t.Error(errOut)
+	}
+}
+
 func TestHelp(t *testing.T) {
 	e := newEnv(t)
 	for _, args := range [][]string{{"--help"}, {"help"}, {}} {
