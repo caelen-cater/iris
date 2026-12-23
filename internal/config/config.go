@@ -7,6 +7,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 
 	"github.com/BurntSushi/toml"
@@ -28,8 +29,10 @@ type Config struct {
 	TMDBToken      string                    `toml:"tmdb_token"`
 	RDKey          string                    `toml:"rd_key"`
 	Proxy          string                    `toml:"proxy"`
+	HookTimeout    int                       `toml:"hook_timeout"`
 	SFTP           SFTP                      `toml:"sftp"`
 	Profiles       map[string]map[string]any `toml:"profiles,omitempty"`
+	Hooks          map[string][]string       `toml:"hooks,omitempty"`
 }
 
 type SFTP struct {
@@ -42,6 +45,8 @@ type SFTP struct {
 	Path     string `toml:"path"`
 }
 
+var HookEvents = []string{"added", "started", "ready", "finished", "failed", "paused", "resumed", "queue-finished"}
+
 func Default() Config {
 	home, _ := os.UserHomeDir()
 	return Config{
@@ -49,6 +54,7 @@ func Default() Config {
 		Quality:     "best",
 		Parallel:    3,
 		Priority:    1,
+		HookTimeout: 30,
 		SFTP:        SFTP{Port: 22},
 	}
 }
@@ -87,6 +93,11 @@ func Load() (Config, error) {
 	for _, f := range Fields {
 		if err := f.Set(&c, f.Get(c)); err != nil {
 			return c, fmt.Errorf("%s: %s: %w", p, f.Key, err)
+		}
+	}
+	for e := range c.Hooks {
+		if !slices.Contains(HookEvents, e) {
+			return c, fmt.Errorf("%s: there's no hook event called %q, use %s", p, e, strings.Join(HookEvents, ", "))
 		}
 	}
 	for _, n := range c.ProfileNames() {

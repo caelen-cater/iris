@@ -57,6 +57,7 @@ var Fields = []Field{
 		_, err := ParseProxy(s)
 		return err
 	}},
+	{Key: "hook_timeout", Help: "Seconds a hook can run for", ptr: func(c *Config) any { return &c.HookTimeout }, check: between(1, 3600)},
 	{Key: "sftp.host", Help: "Send finished files here", ptr: func(c *Config) any { return &c.SFTP.Host }},
 	{Key: "sftp.port", Help: "Usually 22", ptr: func(c *Config) any { return &c.SFTP.Port }, check: between(1, 65535)},
 	{Key: "sftp.user", Help: "SFTP user", ptr: func(c *Config) any { return &c.SFTP.User }},
@@ -116,7 +117,7 @@ func (f Field) Set(c *Config, v string) error {
 
 func (f Field) required() bool {
 	switch f.Key {
-	case "download_dir", "parallel", "priority", "sftp.port":
+	case "download_dir", "parallel", "priority", "hook_timeout", "sftp.port":
 		return true
 	}
 	return false

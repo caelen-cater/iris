@@ -103,6 +103,19 @@ func TestBadProfiles(t *testing.T) {
 	}
 }
 
+func TestHookSettings(t *testing.T) {
+	p := filepath.Join(t.TempDir(), "config.toml")
+	t.Setenv("IRIS_CONFIG", p)
+	os.WriteFile(p, []byte("[hooks]\nfinish = ['x']"), 0o600)
+	if _, err := Load(); err == nil || !strings.Contains(err.Error(), "finish") {
+		t.Error(err)
+	}
+	os.WriteFile(p, []byte("hook_timeout = 5\n[hooks]\nqueue-finished = ['a', 'b']\n"), 0o600)
+	if c, err := Load(); err != nil || len(c.Hooks["queue-finished"]) != 2 || c.HookTimeout != 5 {
+		t.Errorf("%+v %v", c, err)
+	}
+}
+
 func TestUnfinishedFolder(t *testing.T) {
 	for in, want := range map[[2]string]string{
 		{"/media/library", ""}:                  "/media/Downloading",

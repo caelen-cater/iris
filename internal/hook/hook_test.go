@@ -1,0 +1,148 @@
+package hook
+
+import (
+	"encoding/json"
+	"os"
+	"path/filepath"
+	"runtime"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/caelen-cater/iris/internal/config"
+	"github.com/caelen-cater/iris/internal/tmdb"
+)
+
+func setup(t *testing.T, hooks map[string][]string) (config.Config, string) {
+	if runtime.GOOS == "windows" {
+		t.Skip("uses sh")
+	}
+	dir := t.TempDir()
+	t.Setenv("IRIS_CONFIG", filepath.Join(dir, "config.toml"))
+	c := config.Default()
+	c.RDKey, c.TMDBToken, c.Proxy, c.SFTP.Password = "FAKE-RD-KEY", "FAKE-TMDB", "10.9.8.7:1080:bob:FAKE-PASS", "FAKE-SFTP"
+	c.Hooks, c.HookTimeout = hooks, 1
+	if err := c.Save(); err != nil {
+		t.Fatal(err)
+	}
+	return c, dir
+}
+
+func TestDetailsArriveSafely(t *testing.T) {
+	c, dir := setup(t, nil)
+	title := `It's "$(touch ` + dir + `/pwned)" ; touch ` + dir + `/pwned & Co` + "\nTwo"
+	d := For(tmdb.Media{Kind: tmdb.TV, ID: 12, Title: title, Year: "1999"})
+	d.Event, d.Season, d.Episode, d.Quality, d.Size, d.File = "finished", "0", "3", "1080p", 99, "/lib/$(x).mkv"
+	out, err := Run(c, `printf '%s|' "$IRIS_EVENT" "$IRIS_TITLE" "$IRIS_YEAR" "$IRIS_TYPE" "$IRIS_TMDB_ID" "$IRIS_SEASON" "$IRIS_EPISODE" "$IRIS_QUALITY" "$IRIS_SIZE" "$IRIS_FILE" "$IRIS_ERROR"`, d)
+	if err != nil || out != "finished|"+title+"|1999|tv|12|0|3|1080p|99|/lib/$(x).mkv||" {
+		t.Errorf("%q %v", out, err)
+	}
+	out, err = Run(c, "cat", d)
+	var got Details
+	if err != nil || json.Unmarshal([]byte(out), &got) != nil || got != d {
+		t.Errorf("%s %v", out, err)
+	}
+	if _, err := os.Stat(filepath.Join(dir, "pwned")); err == nil {
+		t.Error("a title ran as a command")
+	}
+}
+
+// Only names are printed, never values from the real environment
+func TestKeysAndProxiesStayOut(t *testing.T) {
+	c, _ := setup(t, nil)
+	drop := map[string]string{
+		"HTTPS_PROXY": "http://other", "all_proxy": "x", "T_RD": "FAKE-RD-KEY", "T_URL": "http://s/realdebrid=FAKE-RD-KEY/x",
+		"T_TUNNEL": "socks5://10.9.8.7:1080", "T_PASS": "FAKE-PASS", "T_SFTP": "FAKE-SFTP", "T_TMDB": "FAKE-TMDB",
+	}
+	for k, v := range drop {
+		t.Setenv(k, v)
+	}
+	t.Setenv("T_KEEP", "me")
+	t.Setenv("IRIS_ERROR", "old")
+	seen := map[string]string{}
+	for _, kv := range environ(c, Details{Event: "failed"}) {
+		k, v, _ := strings.Cut(kv, "=")
+		if _, twice := seen[k]; twice {
+			t.Errorf("%s is set twice", k)
+		}
+		seen[k] = v
+	}
+	for k := range drop {
+		if _, ok := seen[k]; ok {
+			t.Errorf("%s got through", k)
+		}
+	}
+	if seen["T_KEEP"] != "me" || seen["PATH"] == "" || seen["IRIS_ERROR"] != "" || seen["IRIS_EVENT"] != "failed" {
+		t.Error("ordinary variables or details are wrong")
+	}
+	out, err := Run(c, `printf '%s ' "$IRIS_ERROR"; cat`, Details{Error: "bad url http://s/realdebrid=FAKE-RD-KEY/"})
+	if err != nil || strings.Contains(out, "FAKE-RD-KEY") || strings.Count(out, "realdebrid=***") != 2 {
+		t.Errorf("%q %v", out, err)
+	}
+}
+
+func TestSlowHookIsStopped(t *testing.T) {
+	c, dir := setup(t, nil)
+	start := time.Now()
+	_, err := Run(c, "(sleep 2; touch "+dir+"/late) & sleep 20", Details{})
+	if err == nil || !strings.Contains(err.Error(), "longer than 1s") || time.Since(start) > 3*time.Second {
+		t.Errorf("%v after %v", err, time.Since(start))
+	}
+	time.Sleep(1500 * time.Millisecond)
+	if _, err := os.Stat(filepath.Join(dir, "late")); err == nil {
+		t.Error("something it started kept running")
+	}
+}
+
+func TestLaunchedProgramKeepsRunning(t *testing.T) {
+	c, dir := setup(t, nil)
+	start := time.Now()
+	if _, err := Run(c, "(sleep 0.4; echo hello; touch "+dir+"/late) &", Details{}); err != nil || time.Since(start) > 350*time.Millisecond {
+		t.Errorf("%v after %v", err, time.Since(start))
+	}
+	time.Sleep(700 * time.Millisecond)
+	if _, err := os.Stat(filepath.Join(dir, "late")); err != nil {
+		t.Error("player closed with the hook")
+	}
+}
+
+func TestFailuresWarnAndCarryOn(t *testing.T) {
+	log := filepath.Join(t.TempDir(), "log")
+	add := "echo $IRIS_EVENT >> " + log
+	setup(t, map[string][]string{
+		"started":  {"sleep 0.2; " + add},
+		"finished": {"printf 'one\ntwo FAKE-RD-KEY\n' >&2; exit 3", "sleep 9", add},
+	})
+	var mu sync.Mutex
+	var warned []string
+	r := New(func(s string) { mu.Lock(); warned = append(warned, s); mu.Unlock() })
+	start := time.Now()
+	r.Fire(Details{Event: "started", TMDB: 1})
+	r.Fire(Details{Event: "finished", TMDB: 1})
+	r.Fire(Details{Event: "ready", TMDB: 1})
+	if time.Since(start) > 50*time.Millisecond {
+		t.Error("held up the download")
+	}
+	r.Wait()
+	b, _ := os.ReadFile(log)
+	if string(b) != "started\nfinished\n" {
+		t.Errorf("ran %q", b)
+	}
+	all := strings.Join(warned, "\n")
+	if len(warned) != 2 || strings.Count(all, "\n") != 1 || !strings.Contains(warned[0], "exit status 3, two ***") || !strings.Contains(warned[1], "longer than 1s") || strings.Contains(all, "FAKE-RD-KEY") {
+		t.Fatalf("%q", warned)
+	}
+	if r.Warning() != warned[1] {
+		t.Error("latest warning isn't kept")
+	}
+}
+
+func TestOffDoesNothing(t *testing.T) {
+	var r *Runner
+	r.Fire(Details{Event: "started"})
+	r.Wait()
+	if r.Warning() != "" || r.Swap(nil) != nil {
+		t.Error("nil runner should be quiet")
+	}
+}
