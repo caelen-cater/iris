@@ -67,7 +67,7 @@ func (c Client) once(ctx context.Context, kind, id string) ([]Stream, error) {
 		return nil, ErrNone
 	}
 	if res.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("service returned %s", res.Status)
+		return nil, netx.Refuse(res)
 	}
 	var r struct {
 		Streams []Stream `json:"streams"`

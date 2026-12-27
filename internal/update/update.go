@@ -86,10 +86,8 @@ func (c Client) Latest(ctx context.Context) (Release, error) {
 	case http.StatusOK:
 	case http.StatusNotFound:
 		return Release{}, ErrNone
-	case http.StatusForbidden, http.StatusTooManyRequests:
-		return Release{}, errors.New("GitHub is limiting requests, try again in an hour")
 	default:
-		return Release{}, fmt.Errorf("GitHub returned %s", res.Status)
+		return Release{}, netx.Refuse(res)
 	}
 	var x struct {
 		Tag    string `json:"tag_name"`
@@ -174,7 +172,7 @@ func (c Client) fetch(ctx context.Context, r Release, to io.Writer) error {
 	}
 	defer res.Body.Close()
 	if res.StatusCode != http.StatusOK {
-		return fmt.Errorf("download refused: %s", res.Status)
+		return netx.Refuse(res)
 	}
 	h := sha256.New()
 	n, err := io.Copy(io.MultiWriter(to, h), io.LimitReader(res.Body, r.Size+1))

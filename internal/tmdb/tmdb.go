@@ -96,7 +96,7 @@ func (c Client) once(ctx context.Context, path string, q url.Values, out any) er
 	case http.StatusNotFound:
 		return ErrNotFound
 	}
-	return fmt.Errorf("TMDB returned %s", res.Status)
+	return netx.Refuse(res)
 }
 
 // Check the token

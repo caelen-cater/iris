@@ -42,6 +42,37 @@ func Scrub(err error) error {
 	return err
 }
 
+// Refused is an answer that isn't the file or list asked for
+type Refused struct {
+	Host   string
+	Code   int
+	Status string
+}
+
+func Refuse(res *http.Response) error {
+	return Refused{res.Request.URL.Hostname(), res.StatusCode, res.Status}
+}
+
+func (e Refused) Blocked() bool {
+	switch e.Code {
+	case http.StatusUnauthorized, http.StatusForbidden, http.StatusTooManyRequests, http.StatusUnavailableForLegalReasons:
+		return true
+	}
+	return false
+}
+
+func (e Refused) Gone() bool { return e.Code == http.StatusNotFound || e.Code == http.StatusGone }
+
+func (e Refused) Error() string {
+	switch {
+	case e.Blocked():
+		return fmt.Sprintf("blocked by %s (%s)", e.Host, e.Status)
+	case e.Gone():
+		return fmt.Sprintf("it's gone from %s (%s)", e.Host, e.Status)
+	}
+	return fmt.Sprintf("%s returned %s", e.Host, e.Status)
+}
+
 // Connection problems only, not bad responses
 func Offline(err error) bool {
 	var ne net.Error

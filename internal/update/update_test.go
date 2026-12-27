@@ -92,7 +92,7 @@ func TestKeepsOldVersion(t *testing.T) {
 		"no build":      {func(f *fake) { f.asset = "notes.txt" }, "2.0.0", "no build for"},
 		"odd tag":       {func(f *fake) { f.tag = "nightly" }, "2.0.0", "isn't a version"},
 		"no releases":   {func(f *fake) { f.status = 404 }, "2.0.0", ErrNone.Error()},
-		"rate limited":  {func(f *fake) { f.status = 403 }, "2.0.0", "limiting"},
+		"rate limited":  {func(f *fake) { f.status = 403 }, "2.0.0", "blocked by"},
 	} {
 		cl, f := setup(t)
 		c.change(f)

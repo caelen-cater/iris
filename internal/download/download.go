@@ -146,7 +146,7 @@ func (g Getter) Probe(ctx context.Context, rawURL string) (Info, error) {
 			in.Size = -1
 		}
 	default:
-		return in, fmt.Errorf("download refused: %s", res.Status)
+		return in, netx.Refuse(res)
 	}
 	head, err := io.ReadAll(io.LimitReader(res.Body, 189))
 	if err != nil {
@@ -202,9 +202,9 @@ func (g Getter) attempt(ctx context.Context, rawURL, base string, o Options, p f
 		discard(base)
 		return answered{errors.New("file changed on the server")}
 	case http.StatusUnauthorized, http.StatusForbidden, http.StatusNotFound, http.StatusGone, http.StatusUnavailableForLegalReasons:
-		return refused{fmt.Errorf("download refused: %s", res.Status)}
+		return refused{netx.Refuse(res)}
 	default:
-		return answered{fmt.Errorf("download failed: %s", res.Status)}
+		return answered{netx.Refuse(res)}
 	}
 	if ct := res.Header.Get("Content-Type"); strings.HasPrefix(ct, "text/html") || strings.HasPrefix(ct, "application/json") {
 		return refused{library.ErrNotVideo}

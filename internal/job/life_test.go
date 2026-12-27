@@ -202,7 +202,7 @@ func TestFailedOnlyWhenGivingUp(t *testing.T) {
 		got := log()
 		if retries {
 			same(t, got)
-		} else if len(got) != 2 || !strings.Contains(strings.Join(got, " "), "download refused") || !strings.HasPrefix(got[1], "failed") {
+		} else if len(got) != 2 || !strings.Contains(strings.Join(got, " "), "blocked by 127.0.0.1") || !strings.HasPrefix(got[1], "failed") {
 			t.Errorf("%q", got)
 		}
 	}

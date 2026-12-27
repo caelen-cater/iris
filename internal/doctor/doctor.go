@@ -171,8 +171,9 @@ func (d *Doctor) Service(ctx context.Context) Result {
 	}
 	res.Body.Close()
 	// A manifest is optional, any normal answer means it's up
-	if res.StatusCode >= 500 || res.StatusCode == http.StatusForbidden || res.StatusCode == http.StatusUnauthorized {
-		return r.fail("Service returned "+res.Status, "Check the service is running and lets you in")
+	var no netx.Refused
+	if errors.As(netx.Refuse(res), &no) && (no.Blocked() || no.Code >= 500) {
+		return r.fail(no.Error(), "")
 	}
 	return r
 }
