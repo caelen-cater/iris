@@ -82,7 +82,7 @@ func (c Client) once(ctx context.Context, path string, q url.Values, out any) er
 	defer cancel()
 	req = req.WithContext(ctx)
 	req.Header.Set("Accept", "application/json")
-	req.Header.Set("User-Agent", netx.UserAgent)
+	req.Header.Set("User-Agent", netx.UserAgent())
 	res, err := c.HTTP.Do(req)
 	if err != nil {
 		return fmt.Errorf("can't reach TMDB: %w", netx.Scrub(err))

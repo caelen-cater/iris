@@ -130,7 +130,7 @@ func (g Getter) Probe(ctx context.Context, rawURL string) (Info, error) {
 	if err != nil {
 		return in, errors.New("service gave an invalid stream URL")
 	}
-	req.Header.Set("User-Agent", netx.UserAgent)
+	req.Header.Set("User-Agent", netx.UserAgent())
 	req.Header.Set("Range", "bytes=0-188")
 	res, err := g.HTTP.Do(req)
 	if err != nil {
@@ -170,7 +170,7 @@ func (g Getter) attempt(ctx context.Context, rawURL, base string, o Options, p f
 	if err != nil {
 		return refused{errors.New("service gave an invalid stream URL")}
 	}
-	req.Header.Set("User-Agent", netx.UserAgent)
+	req.Header.Set("User-Agent", netx.UserAgent())
 	if have > 0 {
 		req.Header.Set("Range", fmt.Sprintf("bytes=%d-", have))
 	}

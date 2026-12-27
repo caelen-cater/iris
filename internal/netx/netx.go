@@ -13,7 +13,12 @@ import (
 	"github.com/caelen-cater/iris/internal/config"
 )
 
-const UserAgent = "Iris/2"
+// How Iris names itself everywhere, set once at the start
+var userAgent = "Iris/dev"
+
+func SetVersion(v string) { userAgent = "Iris/" + v }
+
+func UserAgent() string { return userAgent }
 
 func Client(proxy string) (*http.Client, error) {
 	t := http.DefaultTransport.(*http.Transport).Clone()

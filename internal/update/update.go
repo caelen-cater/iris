@@ -68,7 +68,7 @@ func (c Client) get(ctx context.Context, url string) (*http.Response, error) {
 	if err != nil {
 		return nil, err
 	}
-	req.Header.Set("User-Agent", netx.UserAgent)
+	req.Header.Set("User-Agent", netx.UserAgent())
 	res, err := c.HTTP.Do(req)
 	if err != nil {
 		return nil, netx.Scrub(err)

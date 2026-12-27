@@ -56,7 +56,7 @@ func (c Client) once(ctx context.Context, kind, id string) ([]Stream, error) {
 	if err != nil {
 		return nil, errors.New("service_url is not a valid URL")
 	}
-	req.Header.Set("User-Agent", netx.UserAgent)
+	req.Header.Set("User-Agent", netx.UserAgent())
 	req.Header.Set("Accept", "application/json")
 	res, err := c.HTTP.Do(req)
 	if err != nil {

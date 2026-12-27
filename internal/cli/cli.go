@@ -63,6 +63,7 @@ type app struct {
 }
 
 func Main(version string, args []string, out, errOut io.Writer) int {
+	netx.SetVersion(version)
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 	// A second Ctrl+C quits without waiting

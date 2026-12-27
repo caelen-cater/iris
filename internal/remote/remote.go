@@ -11,6 +11,7 @@ import (
 	"path"
 	"path/filepath"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/pkg/sftp"
@@ -52,6 +53,7 @@ func Dial(c config.SFTP) (*Conn, error) {
 		Auth:              auth,
 		HostKeyCallback:   check,
 		HostKeyAlgorithms: algos,
+		ClientVersion:     "SSH-2.0-" + strings.ReplaceAll(netx.UserAgent(), "-", "_"),
 		Timeout:           30 * time.Second,
 	})
 	if err != nil {

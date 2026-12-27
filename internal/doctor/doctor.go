@@ -119,7 +119,7 @@ func (d *Doctor) Debrid(ctx context.Context) Result {
 		return r.fail(err.Error(), "")
 	}
 	req.Header.Set("Authorization", "Bearer "+d.Cfg.RDKey)
-	req.Header.Set("User-Agent", netx.UserAgent)
+	req.Header.Set("User-Agent", netx.UserAgent())
 	res, err := d.HTTP.Do(req)
 	if err != nil {
 		return r.fail(netx.Scrub(err).Error(), d.connection())
@@ -164,7 +164,7 @@ func (d *Doctor) Service(ctx context.Context) Result {
 	if err != nil {
 		return r.fail("Service URL isn't valid", fix)
 	}
-	req.Header.Set("User-Agent", netx.UserAgent)
+	req.Header.Set("User-Agent", netx.UserAgent())
 	res, err := d.HTTP.Do(req)
 	if err != nil {
 		return r.fail(netx.Scrub(err).Error(), fix)
