@@ -153,7 +153,7 @@ func (a *app) root(version string) *cobra.Command {
 	}
 	root.PersistentFlags().BoolVar(&a.json, "json", false, "one JSON object per line")
 	a.profileFlag(root)
-	root.AddCommand(a.setup(), a.doctor(), a.search(), a.get(), a.add(), a.queue(), a.missing(), a.check(), a.notices(), a.profiles(), a.hookCommands(), a.config(), a.worker(), a.update(version))
+	root.AddCommand(a.setup(), a.doctor(), a.search(), a.get(), a.add(), a.queue(), a.missing(), a.check(), a.notices(), a.services(), a.profiles(), a.hookCommands(), a.config(), a.worker(), a.update(version))
 	return root
 }
 

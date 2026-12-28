@@ -98,8 +98,7 @@ func (a *app) setup() *cobra.Command {
 				test       func(*doctor.Doctor, context.Context) doctor.Result
 			}{
 				{"tmdb_token", "TMDB read token or API key", (*doctor.Doctor).Token},
-				{"rd_key", "Real-Debrid API key", (*doctor.Doctor).Debrid},
-				{"service_url", "Service URL", (*doctor.Doctor).Service},
+				{"services", "Stremio add-on URL, with a space between them if you have more", (*doctor.Doctor).Service},
 				{"download_dir", "Download folder", (*doctor.Doctor).Folder},
 			} {
 				if err := a.askFor(c.Context(), q, &cfg, s.key, s.label, s.test); err != nil {
@@ -108,6 +107,12 @@ func (a *app) setup() *cobra.Command {
 					}
 					return err
 				}
+			}
+			if err := a.askOptional(q, &cfg, "rd_key", "Real-Debrid API key to check your subscription with, Enter for none"); err != nil && !errors.Is(err, io.EOF) {
+				return err
+			}
+			if d, err := a.newDoctor(cfg); err == nil && cfg.RDKey != "" {
+				a.result(d.Debrid(c.Context()))
 			}
 			for _, s := range [][2]string{
 				{"audio_languages", "Preferred audio languages, like en, ja. Enter for any"},

@@ -6,61 +6,140 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"net/url"
+	"path"
 	"regexp"
 	"slices"
 	"strconv"
+	"strings"
+	"sync"
 	"time"
 
+	"github.com/caelen-cater/iris/internal/config"
 	"github.com/caelen-cater/iris/internal/lang"
 	"github.com/caelen-cater/iris/internal/netx"
 	"github.com/caelen-cater/iris/internal/video"
 )
 
-var ErrNone = errors.New("not available from your service")
+var ErrNone = errors.New("not available from your services")
 
 type Stream struct {
-	Name  string `json:"name"`
-	Title string `json:"title"`
-	URL   string `json:"url"`
+	Name        string `json:"name"`
+	Title       string `json:"title"`
+	Description string `json:"description"`
+	URL         string `json:"url"`
+	Hints       struct {
+		File string `json:"filename"`
+	} `json:"behaviorHints"`
 }
 
+// Text is everything the service says about a stream
+func (s Stream) Text() string {
+	return strings.Join([]string{s.Name, s.Title, s.Description, s.Hints.File}, "\n")
+}
+
+// File name at the end of the link
+func (s Stream) file() string {
+	if u, err := url.Parse(s.URL); err == nil {
+		return path.Base(u.Path)
+	}
+	return ""
+}
+
+// Client asks Stremio add-ons for streams
 type Client struct {
-	Base string
-	Key  string
-	HTTP *http.Client
+	Services []string
+	HTTP     *http.Client
 	// How long to retry while offline
 	Patience time.Duration
 }
 
-func (c Client) Movie(ctx context.Context, imdb string) ([]Stream, error) {
-	return c.get(ctx, "movie", imdb)
+// Resource finds part of an add-on from its URL, with or without manifest.json on the end
+func Resource(service, name string) string {
+	base, query, asked := strings.Cut(service, "?")
+	if rest, ok := strings.CutPrefix(base, "stremio://"); ok {
+		base = "https://" + rest
+	}
+	base = strings.TrimSuffix(strings.TrimSuffix(base, "/"), "/manifest.json") + "/" + name
+	if asked {
+		base += "?" + query
+	}
+	return base
 }
 
-func (c Client) Episode(ctx context.Context, imdb string, season, ep int) ([]Stream, error) {
-	return c.get(ctx, "series", fmt.Sprintf("%s:%d:%d", imdb, season, ep))
+// Movie gives streams in the order the services are set, and which services didn't answer
+func (c Client) Movie(ctx context.Context, imdb string) (found []Stream, down []error, err error) {
+	return c.ask(ctx, "movie/"+imdb)
 }
 
-func (c Client) get(ctx context.Context, kind, id string) (out []Stream, err error) {
+func (c Client) Episode(ctx context.Context, imdb string, season, ep int) (found []Stream, down []error, err error) {
+	return c.ask(ctx, fmt.Sprintf("series/%s:%d:%d", imdb, season, ep))
+}
+
+func (c Client) ask(ctx context.Context, id string) (found []Stream, down []error, err error) {
 	err = netx.Keep(ctx, c.Patience, func() error {
-		out, err = c.once(ctx, kind, id)
-		return err
+		lists, errs := make([][]Stream, len(c.Services)), make([]error, len(c.Services))
+		var wg sync.WaitGroup
+		for i, s := range c.Services {
+			wg.Go(func() { lists[i], errs[i] = c.once(ctx, s, id) })
+		}
+		wg.Wait()
+		found, down = slices.Concat(lists...), nil
+		for i, err := range errs {
+			if err != nil && !errors.Is(err, ErrNone) {
+				down = append(down, fmt.Errorf("%s: %w", config.ServiceName(c.Services[i]), err))
+			}
+		}
+		// Only wait for a connection if nothing could be reached
+		if len(down) == len(c.Services) {
+			return errors.Join(down...)
+		}
+		return nil
 	})
-	return out, err
+	switch {
+	case ctx.Err() != nil:
+		return nil, nil, ctx.Err()
+	case err != nil:
+		return nil, down, oneLine(down)
+	case len(found) == 0 && len(down) > 0:
+		return nil, down, fmt.Errorf("%w, but %w", ErrNone, oneLine(down))
+	case len(found) == 0:
+		return nil, nil, ErrNone
+	}
+	return found, down, nil
 }
 
-func (c Client) once(ctx context.Context, kind, id string) ([]Stream, error) {
+type several []error
+
+func (e several) Unwrap() []error { return e }
+
+func (e several) Error() string {
+	var out []string
+	for _, x := range e {
+		out = append(out, x.Error())
+	}
+	return strings.Join(out, ", ")
+}
+
+func oneLine(errs []error) error {
+	if len(errs) == 1 {
+		return errs[0]
+	}
+	return several(errs)
+}
+
+func (c Client) once(ctx context.Context, service, id string) ([]Stream, error) {
 	ctx, cancel := context.WithTimeout(ctx, time.Minute)
 	defer cancel()
-	u := fmt.Sprintf("%s/realdebrid=%s/stream/%s/%s.json", c.Base, c.Key, kind, id)
-	req, err := http.NewRequestWithContext(ctx, "GET", u, nil)
+	req, err := http.NewRequestWithContext(ctx, "GET", Resource(service, "stream/"+id+".json"), nil)
 	if err != nil {
-		return nil, errors.New("service_url is not a valid URL")
+		return nil, errors.New("not a valid URL")
 	}
 	req.Header.Set("User-Agent", netx.UserAgent())
 	req.Header.Set("Accept", "application/json")
 	res, err := c.HTTP.Do(req)
 	if err != nil {
-		return nil, fmt.Errorf("can't reach your service: %w", netx.Scrub(err))
+		return nil, fmt.Errorf("can't be reached: %w", netx.Scrub(err))
 	}
 	defer res.Body.Close()
 	if res.StatusCode == http.StatusNotFound {
@@ -73,28 +152,31 @@ func (c Client) once(ctx context.Context, kind, id string) ([]Stream, error) {
 		Streams []Stream `json:"streams"`
 	}
 	if err := json.NewDecoder(res.Body).Decode(&r); err != nil {
-		return nil, errors.New("service sent something that isn't a stream list")
+		return nil, errors.New("sent something that isn't a stream list")
 	}
 	var out []Stream
 	for _, s := range r.Streams {
-		if s.URL != "" {
+		if strings.HasPrefix(s.URL, "http://") || strings.HasPrefix(s.URL, "https://") {
 			out = append(out, s)
 		}
 	}
-	if len(out) == 0 {
+	switch {
+	case len(r.Streams) == 0:
 		return nil, ErrNone
+	case len(out) == 0:
+		return nil, errors.New("has no direct links for this, only ones Iris can't download")
 	}
 	return out, nil
 }
 
 var (
-	resPattern = regexp.MustCompile(`(?i)\b(\d{3,4})p\b`)
+	resPattern = regexp.MustCompile(`(?i)(?:\b|_)(\d{3,4})p(?:\b|_)`)
 	uhdPattern = regexp.MustCompile(`(?i)\b(4k|uhd)\b`)
 )
 
 // 0 if unknown
 func (s Stream) Height() int {
-	for _, t := range []string{s.Name, s.Title} {
+	for _, t := range []string{s.Name, s.Title, s.Description, s.Hints.File, s.file()} {
 		if m := resPattern.FindStringSubmatch(t); m != nil {
 			h, _ := strconv.Atoi(m[1])
 			return h
@@ -125,7 +207,7 @@ func Rank(streams []Stream, p Prefs) []Stream {
 	var all []scored
 	for _, s := range streams {
 		h := s.Height()
-		text := s.Name + "\n" + s.Title
+		text := s.Text()
 		f := lang.Find(text, p.Names...)
 		k := [6]int{listed(p.Audio, f.Audio, f.Multi), 0, -h, dynamic(p.HDR, video.HDR(text)), listed(p.Codecs, video.Codecs(text), false), listed(p.Subs, f.Subs, false)}
 		// Go up from the preferred quality before going down

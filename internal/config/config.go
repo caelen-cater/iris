@@ -25,7 +25,7 @@ type Config struct {
 	Subtitles      string                    `toml:"subtitle_languages"`
 	SpeedLimit     string                    `toml:"speed_limit"`
 	SpeedHours     string                    `toml:"speed_limit_hours"`
-	ServiceURL     string                    `toml:"service_url"`
+	Services       []string                  `toml:"services"`
 	TMDBToken      string                    `toml:"tmdb_token"`
 	RDKey          string                    `toml:"rd_key"`
 	Proxy          string                    `toml:"proxy"`
@@ -112,7 +112,6 @@ func (c *Config) tidy() {
 	c.DownloadDir = expand(c.DownloadDir)
 	c.DownloadingDir = expand(c.DownloadingDir)
 	c.SFTP.KeyFile = expand(c.SFTP.KeyFile)
-	c.ServiceURL = strings.TrimRight(c.ServiceURL, "/")
 }
 
 func (c Config) Save() error {
@@ -165,13 +164,18 @@ func (c Config) Missing() []string {
 	if c.TMDBToken == "" {
 		m = append(m, "tmdb_token")
 	}
-	if c.RDKey == "" {
-		m = append(m, "rd_key")
-	}
-	if c.ServiceURL == "" {
-		m = append(m, "service_url")
+	if len(c.Services) == 0 {
+		m = append(m, "services")
 	}
 	return m
+}
+
+// Name a service without its path, which can have keys in it
+func ServiceName(s string) string {
+	if u, err := url.Parse(s); err == nil && u.Hostname() != "" {
+		return u.Hostname()
+	}
+	return "service"
 }
 
 // Bare host:port means socks5

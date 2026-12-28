@@ -24,6 +24,7 @@ type Active struct {
 	Label   string     `json:"label"`
 	Quality string     `json:"quality,omitempty"`
 	Note    string     `json:"note,omitempty"`
+	Info    string     `json:"info,omitempty"`
 	File    string     `json:"file,omitempty"`
 	Status  job.Status `json:"status"`
 	Done    int64      `json:"done"`
@@ -66,8 +67,20 @@ type board struct {
 func (b *board) event(item int, e job.Event) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	a := Active{item, e.Label, e.Quality, e.Note, e.File, e.Status, e.Done, e.Total}
+	a := Active{Item: item, Label: e.Label, Quality: e.Quality, Note: e.Note, File: e.File, Status: e.Status, Done: e.Done, Total: e.Total}
 	i := slices.IndexFunc(b.s.Active, func(x Active) bool { return x.Item == item && x.Label == e.Label })
+	if i >= 0 {
+		a.Info = b.s.Active[i].Info
+	}
+	// Show notes next to the progress instead of replacing it
+	if e.Status == job.Noted {
+		if i < 0 {
+			a.Status, a.Note = job.Starting, ""
+		} else {
+			a = b.s.Active[i]
+		}
+		a.Info = e.Note
+	}
 	switch {
 	case e.Status.Over() && i >= 0:
 		b.s.Active = slices.Delete(b.s.Active, i, i+1)

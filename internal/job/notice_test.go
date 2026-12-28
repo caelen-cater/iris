@@ -51,7 +51,7 @@ func film(t *testing.T, minutes string, streams func(url string) string) (*Runne
 	}))
 	t.Cleanup(s.Close)
 	c := config.Default()
-	c.DownloadDir, c.ServiceURL, c.RDKey, c.TMDBToken, c.Quality = t.TempDir(), s.URL, "k", "t", "720p"
+	c.DownloadDir, c.Services, c.TMDBToken, c.Quality = t.TempDir(), []string{s.URL + "/manifest.json"}, "t", "720p"
 	r, err := New(c, nil)
 	if err != nil {
 		t.Fatal(err)

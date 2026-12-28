@@ -103,7 +103,7 @@ func press(m *model, keys ...string) {
 }
 
 func setUp(t *testing.T, m *model, url string) {
-	press(m, "enter", "tok", "enter", "SECRETKEY", "enter", url, "enter")
+	press(m, "enter", "tok", "enter", url+"/key=SECRETKEY/manifest.json", "enter")
 	if len(m.cfg.Missing()) != 0 {
 		t.Fatalf("still missing %v, %s", m.cfg.Missing(), m.note)
 	}
@@ -118,22 +118,27 @@ func TestFirstRun(t *testing.T) {
 	if !strings.Contains(m.render(), "Not set up yet") {
 		t.Error(m.render())
 	}
-	press(m, "enter", "tok", "enter", "SECRETKEY")
-	if strings.Contains(m.render(), "SECRET") {
+	press(m, "enter", "HIDDEN")
+	if strings.Contains(m.render(), "HIDDEN") {
 		t.Error("key shown while typing")
 	}
 	press(m, "enter", "nonsense", "enter")
 	if !m.bad || m.ask == nil {
 		t.Error("bad URL accepted")
 	}
-	press(m, "esc", "enter", url, "enter")
+	press(m, "esc", "enter", url+"/key=SECRETKEY", "enter")
 	c, err := config.Load()
-	if err != nil || c.RDKey != "SECRETKEY" || c.ServiceURL != url {
+	if err != nil || len(c.Services) != 1 || c.Services[0] != url+"/key=SECRETKEY" {
 		t.Errorf("%+v %v", c, err)
 	}
 	press(m, "/settings", "enter")
-	if s := m.render(); strings.Contains(s, "SECRETKEY") || !strings.Contains(s, "service_url") {
+	if s := m.render(); strings.Contains(s, "SECRETKEY") || !strings.Contains(s, "127.0.0.1") {
 		t.Error(s)
+	}
+	// Adding another keeps the first
+	press(m, "down", "enter", "https://two.example/manifest.json", "enter")
+	if len(m.cfg.Services) != 2 || m.cfg.Services[1] != "https://two.example/manifest.json" {
+		t.Errorf("%q", m.cfg.Services)
 	}
 }
 

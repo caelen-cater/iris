@@ -19,6 +19,7 @@ import (
 	"github.com/caelen-cater/iris/internal/queue"
 	"github.com/caelen-cater/iris/internal/remote"
 	"github.com/caelen-cater/iris/internal/service"
+	"github.com/caelen-cater/iris/internal/source"
 	"github.com/caelen-cater/iris/internal/tmdb"
 	"github.com/caelen-cater/iris/internal/worker"
 )
@@ -56,7 +57,17 @@ func New(c config.Config) (*Doctor, error) {
 
 // Run every check that applies
 func (d *Doctor) Run(ctx context.Context, emit func(Result)) (failed int) {
-	checks := []func(context.Context) Result{d.File, d.Token, d.Debrid, d.Service, d.Folder, d.Unfinished}
+	checks := []func(context.Context) Result{d.File, d.Token}
+	if len(d.Cfg.Services) == 0 {
+		checks = append(checks, d.Service)
+	}
+	for _, s := range d.Cfg.Services {
+		checks = append(checks, func(ctx context.Context) Result { return d.service(ctx, s) })
+	}
+	if d.Cfg.RDKey != "" {
+		checks = append(checks, d.Debrid)
+	}
+	checks = append(checks, d.Folder, d.Unfinished)
 	if d.Cfg.SFTP.Host != "" {
 		checks = append(checks, d.SFTP)
 	}
@@ -111,9 +122,6 @@ func (d *Doctor) Token(ctx context.Context) Result {
 func (d *Doctor) Debrid(ctx context.Context) Result {
 	r := Result{Check: "real-debrid", State: OK}
 	const fix = "iris config set rd_key"
-	if d.Cfg.RDKey == "" {
-		return r.fail("No key set", fix)
-	}
 	req, err := http.NewRequestWithContext(ctx, "GET", d.RD+"/user", nil)
 	if err != nil {
 		return r.fail(err.Error(), "")
@@ -154,28 +162,53 @@ func (d *Doctor) Debrid(ctx context.Context) Result {
 	return r
 }
 
+// Service checks them all and gives the first problem
 func (d *Doctor) Service(ctx context.Context) Result {
-	r := Result{Check: "service", State: OK, Detail: "Answering"}
-	const fix = "iris config set service_url"
-	if d.Cfg.ServiceURL == "" {
-		return r.fail("No service URL set", fix)
+	r := Result{Check: "service", State: OK}
+	if len(d.Cfg.Services) == 0 {
+		return r.fail("No service set", "iris services add")
 	}
-	req, err := http.NewRequestWithContext(ctx, "GET", d.Cfg.ServiceURL+"/realdebrid="+d.Cfg.RDKey+"/manifest.json", nil)
+	for _, s := range d.Cfg.Services {
+		if r = d.service(ctx, s); r.State != OK {
+			return r
+		}
+	}
+	return r
+}
+
+func (d *Doctor) service(ctx context.Context, service string) Result {
+	name := config.ServiceName(service)
+	r := Result{Check: "service", State: OK, Detail: name + " is answering"}
+	req, err := http.NewRequestWithContext(ctx, "GET", source.Resource(service, "manifest.json"), nil)
 	if err != nil {
-		return r.fail("Service URL isn't valid", fix)
+		return r.fail(name+" isn't a valid URL", "iris services")
 	}
 	req.Header.Set("User-Agent", netx.UserAgent())
 	res, err := d.HTTP.Do(req)
 	if err != nil {
-		return r.fail(netx.Scrub(err).Error(), fix)
+		return r.fail(name+": "+netx.Scrub(err).Error(), "Check the address with: iris services")
 	}
-	res.Body.Close()
-	// A manifest is optional, any normal answer means it's up
+	defer res.Body.Close()
 	var no netx.Refused
 	if errors.As(netx.Refuse(res), &no) && (no.Blocked() || no.Code >= 500) {
 		return r.fail(no.Error(), "")
 	}
-	return r
+	var m struct {
+		Name      string `json:"name"`
+		Resources []any  `json:"resources"`
+	}
+	if res.StatusCode != http.StatusOK || json.NewDecoder(res.Body).Decode(&m) != nil || m.Name == "" {
+		return r.warn(name+" answered, but not like a Stremio add-on", "Copy its URL again, it usually ends in /manifest.json")
+	}
+	for _, x := range m.Resources {
+		if o, ok := x.(map[string]any); ok {
+			x = o["name"]
+		}
+		if x == "stream" {
+			return r
+		}
+	}
+	return r.warn(name+" doesn't offer any streams", "Use a different add-on")
 }
 
 func (d *Doctor) Folder(context.Context) Result {

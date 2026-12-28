@@ -206,6 +206,19 @@ func secrets(c config.Config) (out []string) {
 			out = append(out, f.Get(c))
 		}
 	}
+	// Add-on URLs often have keys and settings in them
+	for _, s := range c.Services {
+		out = append(out, s)
+		for _, part := range strings.FieldsFunc(s, func(r rune) bool { return strings.ContainsRune("/|,&?;", r) }) {
+			_, value, set := strings.Cut(part, "=")
+			switch {
+			case set && len(value) >= 6:
+				out = append(out, value)
+			case !set && len(part) >= 16 && part != config.ServiceName(s):
+				out = append(out, part)
+			}
+		}
+	}
 	if u, err := config.ParseProxy(c.Proxy); err == nil {
 		out = append(out, u.String(), u.Host)
 		if p, ok := u.User.Password(); ok {

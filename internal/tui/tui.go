@@ -443,7 +443,7 @@ func (m *model) rows() []row {
 	case home:
 		if len(m.cfg.Missing()) > 0 {
 			return []row{
-				{title: "Set up Iris", detail: "TMDB, Real-Debrid and your service", act: m.setUp},
+				{title: "Set up Iris", detail: "A TMDB token and a Stremio add-on", act: m.setUp},
 				{title: "All settings", act: func() tea.Cmd { return m.open(settings) }},
 			}
 		}
@@ -603,8 +603,11 @@ func (m *model) edit(f config.Field, next func() tea.Cmd) {
 	if f.Secret && value != "" {
 		label, value = f.Help+", Enter keeps it and - clears it", ""
 	}
+	if f.Key == "services" {
+		label, value = "Stremio add-on URL to add, - clears them all", ""
+	}
 	m.prompt(label, value, f.Secret, func(v string) tea.Cmd {
-		if f.Secret && v == "" {
+		if (f.Secret || f.Key == "services") && v == "" {
 			m.reset()
 			return nil
 		}
@@ -613,6 +616,9 @@ func (m *model) edit(f config.Field, next func() tea.Cmd) {
 		}
 		// Reload so changes made elsewhere aren't lost
 		c, err := config.Load()
+		if f.Key == "services" && v != "" {
+			v = strings.Join(append(c.Services, v), " ")
+		}
 		if err == nil {
 			err = f.Set(&c, v)
 		}

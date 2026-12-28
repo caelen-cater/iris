@@ -102,7 +102,7 @@ func (e env) typed(in string, args ...string) (int, string, string) {
 }
 
 func (e env) configure() {
-	for k, v := range map[string]string{"tmdb_token": "tok", "rd_key": "SECRETKEY", "service_url": e.url + "/", "download_dir": e.dir} {
+	for k, v := range map[string]string{"tmdb_token": "tok", "rd_key": "SECRETKEY", "services": e.url + "/realdebrid=SECRETKEY/manifest.json", "download_dir": e.dir} {
 		if code, _, err := e.run("config", "set", k, v); code != 0 {
 			e.t.Fatalf("%s: %s", k, err)
 		}
@@ -233,10 +233,10 @@ func TestSetup(t *testing.T) {
 	t.Setenv("HOME", t.TempDir())
 	t.Setenv("XDG_CONFIG_HOME", "")
 	// Get the token wrong once and give a bad URL
-	in := strings.Join([]string{"wrong", "n", "tok", "SECRETKEY", "nonsense", e.url, e.dir, "klingon", "en, ja", "", "y"}, "\n") + "\n"
+	in := strings.Join([]string{"wrong", "n", "tok", "nonsense", e.url, e.dir, "SECRETKEY", "klingon", "en, ja", "", "y"}, "\n") + "\n"
 	code, out, errOut := e.typed(in, "setup")
 	c, err := config.Load()
-	if code != 0 || err != nil || c.TMDBToken != "tok" || c.RDKey != "SECRETKEY" || c.ServiceURL != e.url || c.DownloadDir != e.dir || c.Audio != "en, ja" {
+	if code != 0 || err != nil || c.TMDBToken != "tok" || c.RDKey != "SECRETKEY" || len(c.Services) != 1 || c.Services[0] != e.url || c.DownloadDir != e.dir || c.Audio != "en, ja" {
 		t.Errorf("%d %+v %v\n%s%s", code, c, err, out, errOut)
 	}
 	if !strings.Contains(out, "TMDB rejected") || strings.Contains(out, "SECRETKEY") {
@@ -406,6 +406,41 @@ func TestHooks(t *testing.T) {
 	}
 	if strings.Count(errOut, "\n") != 1 || !strings.Contains(errOut, `"event":"warning"`) {
 		t.Error(errOut)
+	}
+}
+
+func TestServices(t *testing.T) {
+	e := newEnv(t)
+	e.configure()
+	if code, out, _ := e.run("services", "add", "stremio://127.0.0.1:1/key=OTHERSECRET/manifest.json", "--first"); code != 1 || !strings.Contains(out, "fail") || strings.Contains(out, "OTHERSECRET") {
+		t.Errorf("%d %s", code, out)
+	}
+	if c, _ := config.Load(); len(c.Services) != 2 || c.Services[0] != "stremio://127.0.0.1:1/key=OTHERSECRET/manifest.json" {
+		t.Errorf("%q", c.Services)
+	}
+	// One being down doesn't stop the other
+	code, out, errOut := e.run("get", "movie", "1")
+	if code != 0 || !strings.Contains(out, "can't be reached") || strings.Contains(out+errOut, "SECRET") {
+		t.Errorf("%d %s%s", code, out, errOut)
+	}
+	if _, out, _ := e.run("services"); strings.Contains(out, "SECRET") || strings.Count(out, "127.0.0.1") != 2 {
+		t.Error(out)
+	}
+	for _, args := range [][]string{{"add", "not a url"}, {"add", "ftp://x/y"}, {"add", e.url + "/realdebrid=SECRETKEY/manifest.json"}, {"remove", "3"}} {
+		if code, _, _ := e.run(append([]string{"services"}, args...)...); code != 2 {
+			t.Errorf("%v gave %d", args, code)
+		}
+	}
+	if code, _, _ := e.run("services", "remove", "1"); code != 0 {
+		t.Error("not removed")
+	}
+	// Real-Debrid isn't needed
+	e.run("config", "set", "rd_key", "")
+	if code, out, _ := e.run("doctor"); code != 0 || strings.Contains(out, "real-debrid") {
+		t.Errorf("%d %s", code, out)
+	}
+	if code, _, err := e.run("get", "movie", "1"); code != 0 {
+		t.Error(err)
 	}
 }
 

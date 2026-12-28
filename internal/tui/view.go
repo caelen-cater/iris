@@ -143,6 +143,9 @@ func (m *model) downloads() []string {
 	out := []string{""}
 	for _, a := range m.state.Active {
 		out = append(out, "    "+m.progress(a))
+		if a.Info != "" {
+			out = append(out, "      "+dim.Render(a.Info))
+		}
 	}
 	for _, a := range m.state.Active {
 		if a.File != "" {

@@ -25,8 +25,8 @@ type Field struct {
 
 var Fields = []Field{
 	{Key: "tmdb_token", Help: "TMDB read token or API key", Secret: true, ptr: func(c *Config) any { return &c.TMDBToken }},
-	{Key: "rd_key", Help: "Real-Debrid API key", Secret: true, ptr: func(c *Config) any { return &c.RDKey }},
-	{Key: "service_url", Help: "Where Iris looks for media", ptr: func(c *Config) any { return &c.ServiceURL }, check: checkURL},
+	{Key: "services", Help: "Stremio add-on URLs to look for media on, tried in order", ptr: func(c *Config) any { return &c.Services }, check: checkServices},
+	{Key: "rd_key", Help: "Optional Real-Debrid API key, only used to check your subscription", Secret: true, ptr: func(c *Config) any { return &c.RDKey }},
 	{Key: "download_dir", Help: "Where files are saved", Profile: true, ptr: func(c *Config) any { return &c.DownloadDir }, check: notEmpty},
 	{Key: "downloading_dir", Help: "Unfinished files, or empty for Downloading next to your library", Profile: true, ptr: func(c *Config) any { return &c.DownloadingDir }},
 	{Key: "quality", Help: "best, 4k, 1080p, 720p and so on", Profile: true, ptr: func(c *Config) any { return &c.Quality }, check: func(s string) error {
@@ -82,12 +82,21 @@ func (f Field) Get(c Config) string {
 		return strconv.Itoa(*p)
 	case *string:
 		return *p
+	case *[]string:
+		return strings.Join(*p, " ")
 	}
 	return ""
 }
 
 // Hide secrets
 func (f Field) Show(c Config) string {
+	if p, ok := f.ptr(&c).(*[]string); ok {
+		var names []string
+		for _, s := range *p {
+			names = append(names, ServiceName(s))
+		}
+		return strings.Join(names, ", ")
+	}
 	v := f.Get(c)
 	if !f.Secret || v == "" {
 		return v
@@ -110,6 +119,8 @@ func (f Field) Set(c *Config, v string) error {
 		*p, _ = strconv.Atoi(v)
 	case *string:
 		*p = v
+	case *[]string:
+		*p = strings.Fields(v)
 	}
 	c.tidy()
 	return nil
@@ -138,10 +149,17 @@ func ParseQuality(q string) (int, error) {
 	return h, nil
 }
 
-func checkURL(s string) error {
-	u, err := url.Parse(s)
-	if err != nil || u.Host == "" || (u.Scheme != "http" && u.Scheme != "https") {
-		return errors.New("that isn't an http or https URL")
+func checkServices(s string) error {
+	for _, x := range strings.Fields(s) {
+		u, err := url.Parse(x)
+		if err != nil || u.Host == "" {
+			return errors.New("that isn't an add-on URL, it should look like https://example.com/manifest.json")
+		}
+		switch u.Scheme {
+		case "http", "https", "stremio":
+		default:
+			return errors.New("an add-on URL starts with https://, http:// or stremio://")
+		}
 	}
 	return nil
 }

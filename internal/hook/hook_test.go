@@ -22,6 +22,7 @@ func setup(t *testing.T, hooks map[string][]string) (config.Config, string) {
 	t.Setenv("IRIS_CONFIG", filepath.Join(dir, "config.toml"))
 	c := config.Default()
 	c.RDKey, c.TMDBToken, c.Proxy, c.SFTP.Password = "FAKE-RD-KEY", "FAKE-TMDB", "10.9.8.7:1080:bob:FAKE-PASS", "FAKE-SFTP"
+	c.Services = []string{"https://addon.example/debrid=FAKE-ADDON-KEY|quality=1080p/manifest.json", "https://two.example/ZmFrZS1jb25maWctZm9yLXRlc3Rz/manifest.json"}
 	c.Hooks, c.HookTimeout = hooks, 1
 	if err := c.Save(); err != nil {
 		t.Fatal(err)
@@ -54,6 +55,7 @@ func TestKeysAndProxiesStayOut(t *testing.T) {
 	drop := map[string]string{
 		"HTTPS_PROXY": "http://other", "all_proxy": "x", "T_RD": "FAKE-RD-KEY", "T_URL": "http://s/realdebrid=FAKE-RD-KEY/x",
 		"T_TUNNEL": "socks5://10.9.8.7:1080", "T_PASS": "FAKE-PASS", "T_SFTP": "FAKE-SFTP", "T_TMDB": "FAKE-TMDB",
+		"T_ADDON": "FAKE-ADDON-KEY", "T_CONFIG": "x ZmFrZS1jb25maWctZm9yLXRlc3Rz",
 	}
 	for k, v := range drop {
 		t.Setenv(k, v)

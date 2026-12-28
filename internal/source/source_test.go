@@ -6,46 +6,94 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/caelen-cater/iris/internal/config"
 )
 
-func TestPaths(t *testing.T) {
-	var path string
-	s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		path = r.URL.Path
-		w.Write([]byte(`{"streams":[{"title":"no link"},{"title":"x 720p","url":"http://a/b"}]}`))
-	}))
-	defer s.Close()
-	c := Client{Base: s.URL, Key: "KEY", HTTP: s.Client()}
-	got, err := c.Movie(context.Background(), "tt1")
-	if err != nil || len(got) != 1 || path != "/realdebrid=KEY/stream/movie/tt1.json" {
-		t.Errorf("%v %v %s", got, err, path)
-	}
-	c.Episode(context.Background(), "tt2", 4, 5)
-	if path != "/realdebrid=KEY/stream/series/tt2:4:5.json" {
-		t.Error(path)
-	}
-}
-
-func TestErrorsHideKey(t *testing.T) {
-	for _, base := range []string{"http://127.0.0.1:1", "http://bad host", "::"} {
-		_, err := Client{Base: base, Key: "SECRET", HTTP: http.DefaultClient}.Movie(context.Background(), "tt1")
-		if err == nil || strings.Contains(err.Error(), "SECRET") {
-			t.Errorf("%s: %v", base, err)
+func TestResource(t *testing.T) {
+	for in, want := range map[string]string{
+		"https://a.example/manifest.json":                     "https://a.example/X",
+		"https://a.example":                                   "https://a.example/X",
+		"https://a.example/":                                  "https://a.example/X",
+		"stremio://a.example/b/manifest.json":                 "https://a.example/b/X",
+		"http://a.example:81/k=1|q=4k,hd%7Cz/manifest.json":   "http://a.example:81/k=1|q=4k,hd%7Cz/X",
+		"https://a.example/manifest.json?token=a/b":           "https://a.example/X?token=a/b",
+		"https://a.example/manifest.json/extra/manifest.json": "https://a.example/manifest.json/extra/X",
+	} {
+		if got := Resource(in, "X"); got != want {
+			t.Errorf("%s: %s", in, got)
 		}
 	}
 }
 
-func TestNone(t *testing.T) {
+func serve(t *testing.T, name, body string, paths *[]string) string {
+	var mu sync.Mutex
 	s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.Write([]byte(`{"streams":[]}`))
+		mu.Lock()
+		defer mu.Unlock()
+		if paths != nil {
+			*paths = append(*paths, r.URL.EscapedPath())
+		}
+		if body == "" {
+			w.WriteHeader(403)
+		}
+		w.Write([]byte(body))
 	}))
-	defer s.Close()
-	_, err := Client{Base: s.URL, HTTP: s.Client()}.Movie(context.Background(), "tt1")
-	if !errors.Is(err, ErrNone) {
-		t.Error(err)
+	t.Cleanup(s.Close)
+	return s.URL + name
+}
+
+func TestAsksEveryService(t *testing.T) {
+	var paths []string
+	one := serve(t, "/key=A%7CB/manifest.json", `{"streams":[{"infoHash":"abc"},{"title":"x 720p","url":"http://a/one"}]}`, &paths)
+	two := serve(t, "", `{"streams":[{"description":"y 720p","url":"http://a/two"}]}`, nil)
+	blocked := serve(t, "/SECRETSECRETSECRET", "", nil)
+	c := Client{Services: []string{one, blocked, two}, HTTP: http.DefaultClient}
+	got, down, err := c.Movie(context.Background(), "tt1")
+	if err != nil || len(got) != 2 || got[0].URL != "http://a/one" || got[1].Height() != 720 {
+		t.Errorf("%+v %v", got, err)
+	}
+	if len(down) != 1 || !strings.Contains(down[0].Error(), "blocked by 127.0.0.1 (403") || strings.Contains(down[0].Error(), "SECRET") {
+		t.Error(down)
+	}
+	c.Episode(context.Background(), "tt2", 4, 5)
+	if strings.Join(paths, " ") != "/key=A%7CB/stream/movie/tt1.json /key=A%7CB/stream/series/tt2:4:5.json" {
+		t.Error(paths)
+	}
+}
+
+func TestNothingFound(t *testing.T) {
+	empty, blocked := serve(t, "", `{"streams":[]}`, nil), serve(t, "", "", nil)
+	torrents := serve(t, "", `{"streams":[{"infoHash":"abc"},{"url":"magnet:?x"}]}`, nil)
+	for _, c := range []struct {
+		services []string
+		none     bool
+		want     string
+	}{
+		{[]string{empty}, true, "not available"}, {[]string{empty, blocked}, true, "but 127.0.0.1: blocked"},
+		{[]string{blocked}, false, "blocked"}, {[]string{torrents}, false, "no direct links"},
+		{[]string{"http://127.0.0.1:1/SECRET"}, false, "can't be reached"}, {[]string{"http://bad host/SECRET"}, false, "not a valid URL"},
+	} {
+		_, _, err := Client{Services: c.services, HTTP: http.DefaultClient}.Movie(context.Background(), "tt1")
+		if err == nil || errors.Is(err, ErrNone) != c.none || !strings.Contains(err.Error(), c.want) || strings.Contains(err.Error(), "SECRET") || strings.Contains(err.Error(), "\n") {
+			t.Errorf("%s: %v", c.want, err)
+		}
+	}
+}
+
+func TestHeight(t *testing.T) {
+	for _, c := range []struct {
+		s    Stream
+		want int
+	}{
+		{Stream{Name: "4K"}, 2160}, {Stream{Name: "Add-on", Title: "Film 1080p"}, 1080}, {Stream{Description: "Film_720p_x"}, 720},
+		{Stream{Title: "Film in HD", URL: "https://a/b/Film%20%281963%29%20%5B720p%20Rip%5D.mp4?x=1080p"}, 720}, {Stream{Title: "Film"}, 0},
+	} {
+		if got := c.s.Height(); got != c.want {
+			t.Errorf("%+v is %d", c.s, got)
+		}
 	}
 }
 

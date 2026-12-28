@@ -12,10 +12,10 @@ func TestSaveLoad(t *testing.T) {
 	p := filepath.Join(t.TempDir(), "iris", "config.toml")
 	t.Setenv("IRIS_CONFIG", p)
 	c, err := Load()
-	if err != nil || len(c.Missing()) != 3 {
+	if err != nil || len(c.Missing()) != 2 {
 		t.Fatalf("no file yet: %v, missing %v", err, c.Missing())
 	}
-	c.TMDBToken, c.RDKey, c.ServiceURL = "a", "b", "http://media.local"
+	c.TMDBToken, c.RDKey, c.Services = "a", "b", []string{"http://media.local/key=SECRET/manifest.json", "stremio://two.local"}
 	c.DownloadDir = "/lib"
 	c.SFTP.Host = "nas"
 	if err := c.Save(); err != nil {

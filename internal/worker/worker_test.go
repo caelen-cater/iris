@@ -53,7 +53,7 @@ func setup(t *testing.T) (Worker, config.Config, *int) {
 	}))
 	t.Cleanup(s.Close)
 	c := config.Default()
-	c.DownloadDir, c.ServiceURL, c.RDKey, c.TMDBToken = t.TempDir(), s.URL, "k", "t"
+	c.DownloadDir, c.Services, c.TMDBToken = t.TempDir(), []string{s.URL + "/manifest.json"}, "t"
 	q, err := queue.Open()
 	if err != nil {
 		t.Fatal(err)

@@ -112,6 +112,8 @@ func (p *printer) event(e job.Event) {
 	case job.Waiting:
 		delete(p.marks, e.Label)
 		l.Reason = e.Note
+	case job.Noted:
+		l.Reason = e.Note
 	}
 	if e.Status.Over() {
 		delete(p.marks, e.Label)

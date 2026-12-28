@@ -32,8 +32,8 @@ import (
 
 var (
 	ErrBusy    = errors.New("already being downloaded")
-	ErrPending = errors.New("Real-Debrid is still getting this one")
-	ErrAccount = errors.New("Real-Debrid refused your account, check your key and subscription")
+	ErrPending = errors.New("your debrid service is still getting this one")
+	ErrAccount = errors.New("your debrid service refused your account, check your key and subscription")
 )
 
 // Debrid messages are smaller than this
@@ -63,6 +63,7 @@ const (
 	Fetching
 	Waiting
 	Uploading
+	Noted
 	Saved
 	Skipped
 	Broken
@@ -70,7 +71,7 @@ const (
 )
 
 func (s Status) String() string {
-	return [...]string{"start", "progress", "waiting", "upload", "saved", "skipped", "failed", "plan"}[s]
+	return [...]string{"start", "progress", "waiting", "upload", "note", "saved", "skipped", "failed", "plan"}[s]
 }
 
 func (s Status) Over() bool { return s >= Saved }
@@ -90,7 +91,7 @@ type Runner struct {
 	Source source.Client
 	Get    download.Getter
 	Slots  *Slots
-	// Gap between checks and total time for files Real-Debrid is still getting
+	// Gap between checks and total time for files a debrid service is still getting
 	PendingGap, PendingFor time.Duration
 	On                     func(Event)
 	Hooks                  *hook.Runner
@@ -113,7 +114,7 @@ func New(c config.Config, on func(Event)) (*Runner, error) {
 	return &Runner{
 		Cfg:        c,
 		TMDB:       tmdb.Client{Base: tmdb.DefaultBase, Token: c.TMDBToken, HTTP: h, Patience: 2 * time.Minute},
-		Source:     source.Client{Base: c.ServiceURL, Key: c.RDKey, HTTP: h, Patience: 2 * time.Minute},
+		Source:     source.Client{Services: c.Services, HTTP: h, Patience: 2 * time.Minute},
 		Get:        download.New(h),
 		Slots:      NewSlots(c.Parallel),
 		PendingGap: 30 * time.Second,
@@ -269,7 +270,7 @@ func (r *Runner) run(ctx context.Context, q Request, media *tmdb.Media) error {
 	}
 	r.pool(ctx, rest, func(i int) { try(i, false) })
 
-	// Check back on files Real-Debrid is still getting or another program has open
+	// Check back on files a debrid service is still getting or another program has open
 	for start := time.Now(); ; {
 		var later []int
 		for i, err := range errs {
@@ -535,21 +536,25 @@ func (r *Runner) fetch(ctx context.Context, m tmdb.Media, t target, want source.
 }
 
 // Name a stream so it can be picked again to resume
-func name(st source.Stream) string { return st.Name + "\n" + st.Title }
+func name(st source.Stream) string { return strings.TrimSpace(st.Text()) }
 
 // Try streams in order until one works
 func (r *Runner) streams(ctx context.Context, m tmdb.Media, t target, want source.Prefs, last string, fn func(source.Stream, time.Duration) error) error {
 	var ss []source.Stream
+	var down []error
 	var err error
 	minutes := m.Minutes
 	if t.ep == nil {
-		ss, err = r.Source.Movie(ctx, m.IMDB)
+		ss, down, err = r.Source.Movie(ctx, m.IMDB)
 	} else {
 		minutes = t.ep.Minutes
-		ss, err = r.Source.Episode(ctx, m.IMDB, t.ep.Season, t.ep.Number)
+		ss, down, err = r.Source.Episode(ctx, m.IMDB, t.ep.Season, t.ep.Number)
 	}
 	if err != nil {
 		return err
+	}
+	for _, d := range down {
+		r.On(Event{Status: Noted, Label: t.label, Note: d.Error()})
 	}
 	want.Names = []string{m.Title}
 	if t.ep != nil {
