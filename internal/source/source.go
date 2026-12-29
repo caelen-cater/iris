@@ -189,7 +189,7 @@ func (s Stream) Height() int {
 }
 
 type Prefs struct {
-	Height int      // 0 means best available
+	Height int      // The only quality allowed, 0 for the highest
 	HDR    []string // From video.ParseHDR
 	Codecs []string
 	Audio  []string
@@ -210,14 +210,8 @@ func Rank(streams []Stream, p Prefs) []Stream {
 		text := s.Text()
 		f := lang.Find(text, p.Names...)
 		k := [6]int{listed(p.Audio, f.Audio, f.Multi), 0, -h, dynamic(p.HDR, video.HDR(text)), listed(p.Codecs, video.Codecs(text), false), listed(p.Subs, f.Subs, false)}
-		// Go up from the preferred quality before going down
-		switch {
-		case h == 0:
-			k[1] = 2
-		case p.Height > 0 && h < p.Height:
+		if h == 0 {
 			k[1] = 1
-		case p.Height > 0:
-			k[2] = h
 		}
 		all = append(all, scored{s, k})
 	}

@@ -47,11 +47,13 @@ type line struct {
 	Size    *int64    `json:"size,omitempty"`
 	Path    string    `json:"path,omitempty"`
 	Reason  string    `json:"reason,omitempty"`
-	Planned *int      `json:"planned,omitempty"`
-	Saved   *int      `json:"saved,omitempty"`
-	Skipped *int      `json:"skipped,omitempty"`
-	Failed  *int      `json:"failed,omitempty"`
-	Took    *int64    `json:"took,omitempty"`
+	// Only in JSON, people get it in the reason
+	Available []string `json:"available,omitzero"`
+	Planned   *int     `json:"planned,omitempty"`
+	Saved     *int     `json:"saved,omitempty"`
+	Skipped   *int     `json:"skipped,omitempty"`
+	Failed    *int     `json:"failed,omitempty"`
+	Took      *int64   `json:"took,omitempty"`
 }
 
 func newPrinter(out io.Writer, asJSON bool) *printer {
@@ -60,7 +62,7 @@ func newPrinter(out io.Writer, asJSON bool) *printer {
 
 func (p *printer) event(e job.Event) {
 	now := time.Now()
-	l := line{Time: now, Event: e.Status.String(), Item: e.Label, Quality: e.Quality}
+	l := line{Time: now, Event: e.Status.String(), Item: e.Label, Quality: e.Quality, Available: e.Available}
 	switch e.Status {
 	case job.Fetching, job.Uploading:
 		m, ok := p.marks[e.Label]

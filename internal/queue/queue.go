@@ -45,7 +45,9 @@ type Item struct {
 	Tries    int       `json:"tries,omitempty"`
 	RetryAt  time.Time `json:"retry_at,omitzero"`
 	Error    string    `json:"error,omitempty"`
-	Added    time.Time `json:"added"`
+	// Qualities there were when the one asked for was missing
+	Available []string  `json:"available,omitzero"`
+	Added     time.Time `json:"added"`
 }
 
 func (i Item) same(o Item) bool {
@@ -167,7 +169,7 @@ func (q Queue) Retry(id int) error {
 			return err
 		}
 		if it := &f.Items[i]; it.State != Running {
-			it.State, it.Tries, it.RetryAt, it.Error = Waiting, 0, time.Time{}, ""
+			it.State, it.Tries, it.RetryAt, it.Error, it.Available = Waiting, 0, time.Time{}, "", nil
 		}
 		return nil
 	})
@@ -223,8 +225,8 @@ func (w Worker) Next(now time.Time) (it Item, ok bool, err error) {
 	return it, ok, err
 }
 
-// Remove finished items, keep failed ones with a reason
-func (w Worker) Finish(id int, now time.Time, cause error) error {
+// Finish removes an item that worked and keeps one that failed with the reason, final skips the retries
+func (w Worker) Finish(id int, now time.Time, cause error, final bool, available []string) error {
 	return w.q.edit(func(f *file) error {
 		i, err := f.find(id)
 		if err != nil {
@@ -235,8 +237,8 @@ func (w Worker) Finish(id int, now time.Time, cause error) error {
 			return nil
 		}
 		it := &f.Items[i]
-		it.Error = cause.Error()
-		if it.Tries < len(backoff) {
+		it.Error, it.Available = cause.Error(), available
+		if !final && it.Tries < len(backoff) {
 			it.State, it.RetryAt = Waiting, now.Add(backoff[it.Tries])
 		} else {
 			it.State, it.RetryAt = Failed, time.Time{}
@@ -251,7 +253,7 @@ func (w Worker) Later(id int, at time.Time, why error) error {
 	return w.q.edit(func(f *file) error {
 		i, err := f.find(id)
 		if err == nil {
-			f.Items[i].State, f.Items[i].RetryAt, f.Items[i].Error = Waiting, at, why.Error()
+			f.Items[i].State, f.Items[i].RetryAt, f.Items[i].Error, f.Items[i].Available = Waiting, at, why.Error(), nil
 		}
 		return err
 	})

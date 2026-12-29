@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"sync"
 	"time"
 
@@ -79,7 +80,11 @@ func (b *board) event(item int, e job.Event) {
 		} else {
 			a = b.s.Active[i]
 		}
-		a.Info = e.Note
+		if a.Info != "" && !strings.Contains(a.Info, e.Note) {
+			a.Info += ", " + e.Note
+		} else if a.Info == "" {
+			a.Info = e.Note
+		}
 	}
 	switch {
 	case e.Status.Over() && i >= 0:
@@ -234,5 +239,5 @@ func (w Worker) do(ctx context.Context, h queue.Worker, r *job.Runner, it queue.
 	if job.OnlyOpen(err) {
 		return errors.Join(err, h.Later(it.ID, time.Now().Add(5*time.Minute), err))
 	}
-	return errors.Join(err, h.Finish(it.ID, time.Now(), err))
+	return errors.Join(err, h.Finish(it.ID, time.Now(), err, job.Final(err), job.Available(err)))
 }

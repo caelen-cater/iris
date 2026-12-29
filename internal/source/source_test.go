@@ -8,8 +8,6 @@ import (
 	"strings"
 	"sync"
 	"testing"
-
-	"github.com/caelen-cater/iris/internal/config"
 )
 
 func TestResource(t *testing.T) {
@@ -98,30 +96,16 @@ func TestHeight(t *testing.T) {
 }
 
 func TestRank(t *testing.T) {
-	for _, c := range []struct{ q, in, want string }{
-		{"best", "720p,4k,unknown,1080p", "4k,1080p,720p,unknown"},
-		{"720p", "4k,480p,720p a,1080p,720p b,360p", "720p a,720p b,1080p,4k,480p,360p"},
-		{"1080p", "4k,480p,720p", "4k,720p,480p"},
-		{"4k", "1080p,2160p", "2160p,1080p"},
-	} {
-		h, err := config.ParseQuality(c.q)
-		if err != nil {
-			t.Fatal(err)
-		}
-		var in []Stream
-		for _, n := range strings.Split(c.in, ",") {
-			in = append(in, Stream{Name: n})
-		}
-		var got []string
-		for _, s := range Rank(in, Prefs{Height: h}) {
-			got = append(got, s.Name)
-		}
-		if g := strings.Join(got, ","); g != c.want {
-			t.Errorf("%s from %s: %s", c.q, c.in, g)
-		}
+	var in []Stream
+	for _, n := range []string{"720p", "4k", "unknown", "1080p a", "480p", "1080p b"} {
+		in = append(in, Stream{Name: n})
 	}
-	if _, err := config.ParseQuality("great"); err == nil {
-		t.Error("nonsense quality accepted")
+	var got []string
+	for _, s := range Rank(in, Prefs{}) {
+		got = append(got, s.Name)
+	}
+	if g := strings.Join(got, ","); g != "4k,1080p a,1080p b,720p,480p,unknown" {
+		t.Error(g)
 	}
 }
 

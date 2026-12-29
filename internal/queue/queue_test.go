@@ -30,7 +30,7 @@ func TestDoneItemsLeave(t *testing.T) {
 	if err := q.Remove(a.ID); !errors.Is(err, ErrRunning) {
 		t.Errorf("removed while downloading: %v", err)
 	}
-	w.Finish(a.ID, now, nil)
+	w.Finish(a.ID, now, nil, false, nil)
 	items, _ := q.Items()
 	if len(items) != 1 || items[0].ID != b.ID {
 		t.Errorf("left with %+v", items)
@@ -46,7 +46,7 @@ func TestFailuresRetryThenStop(t *testing.T) {
 		if _, ok, _ := w.Next(now); !ok {
 			t.Fatal("not retried")
 		}
-		w.Finish(a.ID, now, errors.New("nope"))
+		w.Finish(a.ID, now, errors.New("nope"), false, nil)
 		if _, ok, _ := w.Next(now); ok {
 			t.Fatal("retried straight away")
 		}
@@ -110,5 +110,21 @@ func TestProfilesQueueSeparately(t *testing.T) {
 		if _, err := q.Add(Item{Kind: tmdb.Movie, TMDB: 1, Profile: p}); (err == nil) != (i < 2) {
 			t.Errorf("profile %q: %v", p, err)
 		}
+	}
+}
+
+func TestFinalFailure(t *testing.T) {
+	q := Queue{t.TempDir()}
+	a, _ := q.Add(film(1))
+	w, _, _ := q.Work()
+	now := time.Now()
+	w.Next(now)
+	w.Finish(a.ID, now, errors.New("no 1080p"), true, []string{"720p"})
+	if items, _ := q.Items(); items[0].State != Failed || items[0].Error != "no 1080p" || len(items[0].Available) != 1 {
+		t.Errorf("%+v", items[0])
+	}
+	q.Retry(a.ID)
+	if items, _ := q.Items(); items[0].State != Waiting || items[0].Available != nil {
+		t.Errorf("%+v", items[0])
 	}
 }

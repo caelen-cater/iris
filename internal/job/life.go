@@ -140,6 +140,10 @@ func (l *life) failed(err error) {
 	if l == nil || l.retries || errors.Is(err, download.ErrOpen) {
 		return
 	}
+	l.gaveUp(err)
+}
+
+func (l *life) gaveUp(err error) {
 	l.d.Error = err.Error()
 	l.fire("failed")
 }

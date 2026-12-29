@@ -223,7 +223,7 @@ type pick struct {
 func (p *pick) flags(c *cobra.Command) {
 	c.Flags().StringVarP(&p.seasons, "season", "s", "", "seasons, like 2, 1-3, 1,4 or ~2 for all but 2")
 	c.Flags().StringVarP(&p.episodes, "episode", "e", "", "episodes, same format, needs one season")
-	c.Flags().StringVarP(&p.quality, "quality", "q", "", "best, 4k, 1080p and so on, instead of the setting")
+	c.Flags().StringVarP(&p.quality, "quality", "q", "", "only get this one, like 4k or 1080p, or best for the highest there is")
 	c.Flags().IntVar(&p.priority, "priority", 1, "episodes to finish before the rest start, instead of the setting")
 	c.Flags().BoolVar(&p.noPriority, "no-priority", false, "download every episode side by side")
 }

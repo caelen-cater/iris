@@ -8,6 +8,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -35,6 +36,12 @@ func setup(t *testing.T) (Worker, config.Config, *int) {
 			w.Write([]byte(`{"title":"One","release_date":"1960-01-01","external_ids":{"imdb_id":"tt1"}}`))
 		case p == "/3/movie/2":
 			w.Write([]byte(`{"title":"Two","release_date":"1960-01-01","external_ids":{"imdb_id":"tt2"}}`))
+		case p == "/3/movie/4":
+			w.Write([]byte(`{"title":"Four","release_date":"1960-01-01","external_ids":{"imdb_id":"tt4"}}`))
+		case strings.HasSuffix(p, "/movie/tt4.json"):
+			w.Write([]byte(`{"streams":[{"name":"1080p","url":"` + s.URL + `/blocked"},{"name":"720p","url":"` + s.URL + `/blocked"}]}`))
+		case p == "/blocked":
+			w.WriteHeader(403)
 		case p == "/3/tv/3":
 			w.Write([]byte(`{"name":"Three","seasons":[{"season_number":0},{"season_number":1}],"external_ids":{"imdb_id":"tt3"}}`))
 		case p == "/3/tv/3/season/1":
@@ -89,6 +96,9 @@ func TestDrain(t *testing.T) {
 	for _, it := range items {
 		if !strings.Contains(it.Error, "not available") {
 			t.Errorf("no reason kept: %+v", it)
+		}
+		if it.State != queue.Failed {
+			t.Errorf("trying again won't help: %+v", it)
 		}
 	}
 	// Fetch only what's missing
@@ -176,8 +186,8 @@ func TestHooksFromTheWorker(t *testing.T) {
 	if got := run(); got != "finished\nqueue-finished\n" {
 		t.Errorf("%q", got)
 	}
-	// Film 2 fails but gets more tries
-	w.Queue.Add(queue.Item{Kind: tmdb.Movie, TMDB: 2})
+	// Film 4 fails but gets more tries
+	w.Queue.Add(queue.Item{Kind: tmdb.Movie, TMDB: 4})
 	if got := run(); got != "" {
 		t.Errorf("%q", got)
 	}
@@ -191,5 +201,29 @@ func TestHooksFromTheWorker(t *testing.T) {
 	}
 	if items, _ := w.Queue.Items(); len(items) != 1 || items[0].State != queue.Failed {
 		t.Errorf("%+v", items)
+	}
+}
+
+func TestWorkerStopsWithoutTheQuality(t *testing.T) {
+	w, _, files := setup(t)
+	log := filepath.Join(t.TempDir(), "log")
+	t.Setenv("IRIS_CONFIG", filepath.Join(t.TempDir(), "config.toml"))
+	c := config.Default()
+	c.Hooks = map[string][]string{"failed": {`echo "$IRIS_ERROR" >> ` + log}}
+	c.Save()
+	w.Hooks = hook.New(nil)
+	w.Queue.Add(queue.Item{Kind: tmdb.Movie, TMDB: 1, Quality: "1080p"})
+	w.Run(context.Background(), true)
+	w.Hooks.Wait()
+	items, _ := w.Queue.Items()
+	want := "can't get 1080p: it doesn't exist, available: 720p"
+	if len(items) != 1 || items[0].State != queue.Failed || !strings.Contains(items[0].Error, want) || !slices.Equal(items[0].Available, []string{"720p"}) {
+		t.Errorf("%+v", items)
+	}
+	if b, _ := os.ReadFile(log); string(b) != want+"\n" {
+		t.Errorf("%q", b)
+	}
+	if *files != 0 {
+		t.Error("downloaded something else")
 	}
 }

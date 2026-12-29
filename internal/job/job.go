@@ -83,6 +83,12 @@ type Event struct {
 	Note        string // Path once saved, otherwise a reason
 	File        string // Where it is while downloading
 	Done, Total int64
+	// Qualities listed for it, nil if that doesn't matter
+	Available []string
+}
+
+func broken(label string, err error) Event {
+	return Event{Status: Broken, Label: label, Note: err.Error(), Available: Available(err)}
 }
 
 type Runner struct {
@@ -243,7 +249,7 @@ func (r *Runner) run(ctx context.Context, q Request, media *tmdb.Media) error {
 		case errors.Is(err, ErrPending), errors.Is(err, download.ErrOpen):
 			r.On(Event{Status: Waiting, Label: t.label, Note: err.Error()})
 		case err != nil:
-			r.On(Event{Status: Broken, Label: t.label, Note: err.Error()})
+			r.On(broken(t.label, err))
 			t.life.failed(err)
 		}
 		return fetched
@@ -284,7 +290,7 @@ func (r *Runner) run(ctx context.Context, q Request, media *tmdb.Media) error {
 		if time.Since(start)+r.PendingGap > r.PendingFor {
 			for _, i := range later {
 				why := errors.Unwrap(errs[i])
-				r.On(Event{Status: Broken, Label: todo[i].label, Note: why.Error()})
+				r.On(broken(todo[i].label, why))
 				todo[i].life.failed(why)
 			}
 			break
@@ -305,10 +311,18 @@ func (r *Runner) run(ctx context.Context, q Request, media *tmdb.Media) error {
 			bad = append(bad, err)
 		}
 	}
-	if len(bad) > 0 {
-		return Failures{len(todo), bad}
+	if len(bad) == 0 {
+		return nil
 	}
-	return nil
+	f := Failures{len(todo), bad}
+	if r.Retries && Final(f) {
+		for i, err := range errs {
+			if err != nil {
+				todo[i].life.gaveUp(errors.Unwrap(err))
+			}
+		}
+	}
+	return f
 }
 
 func (r *Runner) pool(ctx context.Context, todo []int, fn func(int)) {
@@ -536,9 +550,9 @@ func (r *Runner) fetch(ctx context.Context, m tmdb.Media, t target, want source.
 }
 
 // Name a stream so it can be picked again to resume
-func name(st source.Stream) string { return strings.TrimSpace(st.Text()) }
+func streamName(st source.Stream) string { return strings.TrimSpace(st.Text()) }
 
-// Try streams in order until one works
+// Ask the services and try what they have until one works
 func (r *Runner) streams(ctx context.Context, m tmdb.Media, t target, want source.Prefs, last string, fn func(source.Stream, time.Duration) error) error {
 	var ss []source.Stream
 	var down []error
@@ -550,6 +564,13 @@ func (r *Runner) streams(ctx context.Context, m tmdb.Media, t target, want sourc
 		minutes = t.ep.Minutes
 		ss, down, err = r.Source.Episode(ctx, m.IMDB, t.ep.Season, t.ep.Number)
 	}
+	if errors.Is(err, source.ErrNone) {
+		m := Missing{Why: err.Error(), Available: []string{}, maybe: len(down) > 0}
+		if want.Height > 0 {
+			m.Want = label(want.Height)
+		}
+		return m
+	}
 	if err != nil {
 		return err
 	}
@@ -560,25 +581,15 @@ func (r *Runner) streams(ctx context.Context, m tmdb.Media, t target, want sourc
 	if t.ep != nil {
 		want.Names = append(want.Names, t.ep.Name)
 	}
-	ranked := source.Rank(ss, want)
-	if i := slices.IndexFunc(ranked, func(st source.Stream) bool { return last != "" && name(st) == last }); i > 0 {
-		st := ranked[i]
-		ranked = slices.Insert(slices.Delete(ranked, i, i+1), 0, st)
-	}
-	for _, st := range ranked[:min(len(ranked), 8)] {
-		err = fn(st, time.Duration(minutes)*time.Minute)
-		if err == nil || ctx.Err() != nil || errors.Is(err, ErrPending) || errors.Is(err, ErrAccount) ||
-			errors.Is(err, download.ErrStalled) || netx.Offline(err) {
-			return err
-		}
-	}
-	return err
+	return r.choose(ctx, t.label, want, ss, down, last, func(st source.Stream) error {
+		return fn(st, time.Duration(minutes)*time.Minute)
+	})
 }
 
 // Report what would be downloaded, in order
 func (r *Runner) plan(ctx context.Context, s store, m tmdb.Media, todo []target, want source.Prefs) error {
 	var mu sync.Mutex
-	events := make([]*Event, len(todo))
+	events := make([][]Event, len(todo))
 	errs := make([]error, len(todo))
 	all := make([]int, len(todo))
 	for i := range all {
@@ -586,15 +597,19 @@ func (r *Runner) plan(ctx context.Context, s store, m tmdb.Media, todo []target,
 	}
 	shown := 0
 	r.pool(ctx, all, func(i int) {
-		e, err := r.look(ctx, s, m, todo[i], want)
+		quiet, notes := *r, []Event(nil)
+		quiet.On = func(e Event) { notes = append(notes, e) }
+		e, err := quiet.look(ctx, s, m, todo[i], want)
 		if err != nil {
-			e = Event{Status: Broken, Label: todo[i].label, Note: err.Error()}
+			e = broken(todo[i].label, err)
 		}
 		mu.Lock()
 		defer mu.Unlock()
-		events[i], errs[i] = &e, err
+		events[i], errs[i] = append(notes, e), err
 		for ; ctx.Err() == nil && shown < len(events) && events[shown] != nil; shown++ {
-			r.On(*events[shown])
+			for _, e := range events[shown] {
+				r.On(e)
+			}
 		}
 	})
 	if ctx.Err() != nil {
@@ -672,7 +687,7 @@ func (r *Runner) stream(ctx context.Context, st source.Stream, t target, base, r
 	from := ""
 	return r.Get.Fetch(ctx, st.URL, base, download.Options{
 		For:    request,
-		Stream: name(st),
+		Stream: streamName(st),
 		Named:  func(n string) { from = n },
 		Progress: func(file string, d, n int64) {
 			e.Status, e.Note, e.File, e.Done, e.Total = Fetching, "", file, d, n

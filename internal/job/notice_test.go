@@ -67,16 +67,24 @@ func one(name string) func(string) string {
 
 func TestRemovedMovesToNextQuality(t *testing.T) {
 	r, _ := film(t, "2", func(u string) string {
-		return `{"streams":[{"name":"1080p","url":"` + u + `film.mkv"},{"name":"720p","url":"` + u + `clip_a.mp4"}]}`
+		return `{"streams":[{"name":"720p","url":"` + u + `film.mkv"},{"name":"1080p","url":"` + u + `clip_a.mp4"}]}`
 	})
+	r.Cfg.Quality = "best"
 	var got string
+	var notes []string
 	r.On = func(e Event) {
-		if e.Status == Fetching {
+		switch e.Status {
+		case Fetching:
 			got = e.Quality
+		case Noted:
+			notes = append(notes, e.Note)
 		}
 	}
-	if err := r.Run(context.Background(), Request{Kind: tmdb.Movie, ID: 1}); err != nil || got != "1080p" {
+	if err := r.Run(context.Background(), Request{Kind: tmdb.Movie, ID: 1}); err != nil || got != "720p" {
 		t.Fatalf("got %s, %v", got, err)
+	}
+	if len(notes) != 2 || notes[0] != "skipped 2160p: it doesn't exist" || !strings.HasPrefix(notes[1], "skipped 1080p: the service sent a 5 second message") {
+		t.Errorf("%q", notes)
 	}
 	es, _ := os.ReadDir(r.Cfg.DownloadDir)
 	if len(es) != 1 || es[0].Name() != "Film [1].mkv" {

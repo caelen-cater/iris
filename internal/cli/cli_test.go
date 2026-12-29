@@ -12,6 +12,7 @@ import (
 	"path/filepath"
 	"reflect"
 	"runtime"
+	"slices"
 	"strings"
 	"testing"
 
@@ -207,7 +208,11 @@ func TestDryRun(t *testing.T) {
 		Event, Path, Quality string
 		Size                 int64
 	}
-	first, _, _ := strings.Cut(out, "\n")
+	note, first, _ := strings.Cut(out, "\n")
+	first, _, _ = strings.Cut(first, "\n")
+	if !strings.Contains(note, `"reason":"skipped 2160p: it doesn't exist, 1080p: it doesn't exist"`) {
+		t.Error(note)
+	}
 	if err := json.Unmarshal([]byte(first), &v); err != nil || v.Event != "plan" || v.Path != want || v.Size != 1032 || v.Quality != "720p" {
 		t.Errorf("%+v %v", v, err)
 	}
@@ -222,9 +227,24 @@ func TestJSONErrors(t *testing.T) {
 	var v struct {
 		Event, Reason string
 		Code          int
+		Available     []string
 	}
 	if err := json.Unmarshal([]byte(errOut), &v); err != nil || code != 2 || v.Code != 2 || v.Reason == "" {
 		t.Errorf("%d %s", code, errOut)
+	}
+	e.configure()
+	code, out, _ := e.run("get", "movie", "1", "--json", "--quality", "4k")
+	first, _, _ := strings.Cut(out, "\n")
+	if err := json.Unmarshal([]byte(first), &v); err != nil {
+		t.Fatal(err)
+	}
+	for _, l := range strings.Split(out, "\n") {
+		if strings.Contains(l, `"failed","item"`) {
+			json.Unmarshal([]byte(l), &v)
+		}
+	}
+	if code != 1 || v.Reason != "can't get 2160p: it doesn't exist, available: 720p" || !slices.Equal(v.Available, []string{"720p"}) {
+		t.Errorf("%d %+v\n%s", code, v, out)
 	}
 }
 
@@ -337,12 +357,12 @@ func TestProfiles(t *testing.T) {
 	e := newEnv(t)
 	e.configure()
 	other := filepath.Join(e.dir, "laptop")
-	for _, args := range [][]string{{"quality", "1080p"}, {"download_dir", other}} {
+	for _, args := range [][]string{{"quality", "720p"}, {"download_dir", other}} {
 		if code, _, err := e.run("config", "set", args[0], args[1], "--profile", "laptop"); code != 0 {
 			t.Fatal(err)
 		}
 	}
-	if _, out, _ := e.run("profiles"); !strings.Contains(out, "laptop") || !strings.Contains(out, "quality=1080p") {
+	if _, out, _ := e.run("profiles"); !strings.Contains(out, "laptop") || !strings.Contains(out, "quality=720p") {
 		t.Error(out)
 	}
 	if _, out, _ := e.run("get", "movie", "1", "--dry-run", "--profile", "laptop"); !strings.Contains(out, other) {

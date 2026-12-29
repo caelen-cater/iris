@@ -29,7 +29,7 @@ var Fields = []Field{
 	{Key: "rd_key", Help: "Optional Real-Debrid API key, only used to check your subscription", Secret: true, ptr: func(c *Config) any { return &c.RDKey }},
 	{Key: "download_dir", Help: "Where files are saved", Profile: true, ptr: func(c *Config) any { return &c.DownloadDir }, check: notEmpty},
 	{Key: "downloading_dir", Help: "Unfinished files, or empty for Downloading next to your library", Profile: true, ptr: func(c *Config) any { return &c.DownloadingDir }},
-	{Key: "quality", Help: "best, 4k, 1080p, 720p and so on", Profile: true, ptr: func(c *Config) any { return &c.Quality }, check: func(s string) error {
+	{Key: "quality", Help: "best for the highest there is, or only get one like 4k or 1080p", Profile: true, ptr: func(c *Config) any { return &c.Quality }, check: func(s string) error {
 		_, err := ParseQuality(s)
 		return err
 	}},
