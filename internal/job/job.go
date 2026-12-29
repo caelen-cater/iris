@@ -701,8 +701,11 @@ func (r *Runner) stream(ctx context.Context, st source.Stream, t target, base, r
 		},
 		Check: func(file string) error {
 			n, ok, err := notice.Identify(file, from, t.label, runtime)
-			if err != nil || !ok {
+			if err != nil {
 				return err
+			}
+			if !ok {
+				return rightLength(library.Duration(file), runtime)
 			}
 			switch n.Kind {
 			case notice.Pending:

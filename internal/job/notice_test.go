@@ -25,7 +25,7 @@ func film(t *testing.T, minutes string, streams func(url string) string) (*Runne
 	}
 	t.Setenv("XDG_STATE_HOME", t.TempDir())
 	dir := t.TempDir()
-	for name, secs := range map[string]string{"film.mkv": "120", "clip_a.mp4": "5", "clip_b.mp4": "6", "downloading.mp4": "7", "failed_access.mp4": "8"} {
+	for name, secs := range map[string]string{"film.mkv": "120", "other.mkv": "200", "clip_a.mp4": "5", "clip_b.mp4": "6", "downloading.mp4": "7", "failed_access.mp4": "8"} {
 		out, err := exec.Command("ffmpeg", "-v", "error", "-f", "lavfi", "-i", "color=d="+secs+":s=64x64:r=5", filepath.Join(dir, name)).CombinedOutput()
 		if err != nil {
 			t.Fatalf("%s", out)
@@ -143,5 +143,16 @@ func TestRealShortFilmIsKept(t *testing.T) {
 	r, _ := film(t, "2", one("film.mkv"))
 	if err := r.Run(context.Background(), Request{Kind: tmdb.Movie, ID: 1}); err != nil {
 		t.Error(err)
+	}
+}
+
+func TestWrongVideo(t *testing.T) {
+	r, _ := film(t, "75", one("other.mkv"))
+	err := r.Run(context.Background(), Request{Kind: tmdb.Movie, ID: 1})
+	if err == nil || !strings.Contains(err.Error(), "wrong video, 3 minutes long instead of 75") || !Final(err) {
+		t.Error(err)
+	}
+	if es, _ := os.ReadDir(r.Cfg.DownloadDir); len(es) != 0 {
+		t.Errorf("library has %v", es)
 	}
 }

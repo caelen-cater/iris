@@ -7,6 +7,7 @@ import (
 	"io/fs"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/caelen-cater/iris/internal/download"
 	"github.com/caelen-cater/iris/internal/netx"
@@ -163,7 +164,7 @@ func (r *Runner) choose(ctx context.Context, name string, want source.Prefs, ss 
 		switch {
 		case errors.Is(err, source.ErrNone):
 			why = "it was removed"
-		case errors.As(err, &no) && no.Gone():
+		case errors.As(err, &no) && no.Gone(), errors.Is(err, errWrong):
 		default:
 			maybe = true
 		}
@@ -181,4 +182,14 @@ func (r *Runner) choose(ctx context.Context, name string, want source.Prefs, ss 
 		}
 	}
 	return Missing{"", "nothing worked, " + strings.Join(all, ", "), []string{}, maybe}
+}
+
+var errWrong = errors.New("it's the wrong video")
+
+// Services sometimes match a trailer or a different film
+func rightLength(length, runtime time.Duration) error {
+	if length == 0 || runtime == 0 || length >= runtime/2 {
+		return nil
+	}
+	return fmt.Errorf("%w, %d minutes long instead of %d", errWrong, int(length.Round(time.Minute).Minutes()), int(runtime.Minutes()))
 }

@@ -9,6 +9,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/caelen-cater/iris/internal/library"
 	"github.com/caelen-cater/iris/internal/netx"
@@ -91,5 +92,17 @@ func TestFinalNeedsAll(t *testing.T) {
 	}
 	if a := Available(gone); a == nil || len(a) != 0 || Available(library.ErrNotVideo) != nil || !slices.Equal(a, []string{}) {
 		t.Errorf("%v", a)
+	}
+}
+
+func TestRightLength(t *testing.T) {
+	for _, c := range []struct {
+		got, want int
+		ok        bool
+	}{{95, 96, true}, {50, 96, true}, {12, 75, false}, {0, 75, true}, {12, 0, true}, {180, 90, true}} {
+		err := rightLength(time.Duration(c.got)*time.Minute, time.Duration(c.want)*time.Minute)
+		if (err == nil) != c.ok {
+			t.Errorf("%d for %d: %v", c.got, c.want, err)
+		}
 	}
 }
