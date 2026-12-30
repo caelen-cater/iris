@@ -404,12 +404,14 @@ func (m *model) enter() tea.Cmd {
 func (m *model) typing() bool { return m.ask == nil && strings.HasPrefix(m.in.Value(), "/") }
 
 func (m *model) commands() []row {
+	command, title, _ := strings.Cut(m.in.Value(), " ")
+	title = strings.TrimSpace(title)
 	all := []row{
 		{title: "/queue", detail: "See what's waiting", act: func() tea.Cmd { return m.open(queued) }},
 		{title: "/pause", detail: "Pause the whole queue", act: func() tea.Cmd { return m.pauseAll(true) }},
 		{title: "/resume", detail: "Carry on with the queue", act: func() tea.Cmd { return m.pauseAll(false) }},
 		{title: "/missing", detail: "Fill gaps in the shows you have", act: m.fillGaps},
-		{title: "/check", detail: "Look for damaged files", act: m.check},
+		{title: "/check", detail: "Look for damaged files, add a title to only check that", act: func() tea.Cmd { return m.check(title) }},
 		{title: "/doctor", detail: "Test your settings, accounts and worker", act: m.checkUp},
 		{title: "/worker", detail: "Turn the background worker on or off", act: m.toggleWorker},
 		{title: "/profile", detail: "Switch between your saved sets of settings", act: func() tea.Cmd { return m.open(profiles) }},
@@ -418,7 +420,7 @@ func (m *model) commands() []row {
 		{title: "/home", detail: "Back to the start", act: func() tea.Cmd { return m.open(home) }},
 		{title: "/quit", detail: "Leave Iris", act: func() tea.Cmd { return tea.Quit }},
 	}
-	return slices.DeleteFunc(all, func(r row) bool { return !strings.HasPrefix(r.title, m.in.Value()) })
+	return slices.DeleteFunc(all, func(r row) bool { return !strings.HasPrefix(r.title, command) || title != "" && r.title != "/check" })
 }
 
 func (m *model) title() string {
@@ -460,7 +462,7 @@ func (m *model) rows() []row {
 		out = []row{
 			{title: "Queue", detail: m.counts(), act: func() tea.Cmd { return m.open(queued) }},
 			{title: "Fill missing episodes", detail: "For every show you have", act: m.fillGaps},
-			{title: "Check for damaged files", detail: m.cfg.DownloadDir, act: m.check},
+			{title: "Check for damaged files", detail: m.cfg.DownloadDir, act: func() tea.Cmd { return m.check("") }},
 			{title: "Background worker", detail: bg, act: m.toggleWorker},
 			{title: "Settings", detail: "Keys, quality, proxy and folders", act: func() tea.Cmd { return m.open(settings) }},
 		}
@@ -826,15 +828,18 @@ func (m *model) update() tea.Cmd {
 	}
 }
 
-func (m *model) check() tea.Cmd {
+func (m *model) check(title string) tea.Cmd {
 	c, err := m.cfg.With(m.profile)
 	if err != nil {
 		m.fail(err)
 		return nil
 	}
 	m.busy = "Checking files"
+	if title != "" {
+		m.busy = "Checking " + title
+	}
 	return func() tea.Msg {
-		ds, err := job.Check(c.DownloadDir)
+		ds, err := job.Check(c.DownloadDir, title)
 		return brokenMsg{ds, err}
 	}
 }

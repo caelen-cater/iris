@@ -2,6 +2,7 @@ package tui
 
 import (
 	"context"
+	"crypto/sha256"
 	"encoding/binary"
 	"fmt"
 	"net/http"
@@ -45,7 +46,9 @@ func newTest(t *testing.T) (*model, string) {
 		case strings.HasSuffix(p, ".json"):
 			w.Write([]byte(`{"streams":[{"name":"720p","url":"` + s.URL + `/file"}]}`))
 		case strings.HasSuffix(p, "/releases/latest"):
-			fmt.Fprintf(w, `{"tag_name":"v2.1.0","assets":[{"name":"iris-%s-%s","size":%d,"browser_download_url":"%s/new"}]}`, runtime.GOOS, runtime.GOARCH, len(program), s.URL)
+			fmt.Fprintf(w, `{"tag_name":"v2.1.0","assets":[{"name":"iris-%s-%s","size":%d,"browser_download_url":"%[4]s/new"},{"name":"checksums.txt","browser_download_url":"%[4]s/sums"}]}`, runtime.GOOS, runtime.GOARCH, len(program), s.URL)
+		case p == "/sums":
+			fmt.Fprintf(w, "%x  iris-%s-%s\n", sha256.Sum256([]byte(program)), runtime.GOOS, runtime.GOARCH)
 		case p == "/new":
 			w.Write([]byte(program))
 		case p == "/file":
@@ -279,5 +282,22 @@ func TestPause(t *testing.T) {
 	press(m, "enter")
 	if items, _ := m.q.Items(); items[0].Paused {
 		t.Errorf("%+v", items)
+	}
+}
+
+func TestCheckOneTitle(t *testing.T) {
+	m, url := newTest(t)
+	setUp(t, m, url)
+	os.MkdirAll(m.cfg.DownloadDir, 0o755)
+	for _, n := range []string{"One (1960) [1].mp4", "Two (1960) [2].mp4"} {
+		os.WriteFile(filepath.Join(m.cfg.DownloadDir, n), []byte("not a video"), 0o644)
+	}
+	press(m, "/check two", "enter")
+	if s := m.render(); !strings.Contains(s, "Two (1960)") || strings.Contains(s, "One (1960)") {
+		t.Error(s)
+	}
+	press(m, "esc", "/check three", "enter")
+	if !m.bad || !strings.Contains(m.render(), "three") {
+		t.Error(m.render())
 	}
 }

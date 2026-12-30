@@ -767,10 +767,14 @@ type Damaged struct {
 	Why error
 }
 
-func Check(dir string) ([]Damaged, error) {
+// Check looks for damaged files, only in one film or show if there's a title
+func Check(dir, title string) ([]Damaged, error) {
 	ix, err := library.Scan(dir)
 	if errors.Is(err, fs.ErrNotExist) {
-		return nil, nil
+		err = nil
+	}
+	if title != "" && err == nil {
+		ix, err = ix.Titled(title)
 	}
 	var out []Damaged
 	for _, e := range ix {

@@ -179,3 +179,48 @@ func TestPauseAndResume(t *testing.T) {
 		t.Errorf("%q", got)
 	}
 }
+
+func TestRepairWaitsForTheWholeFile(t *testing.T) {
+	w, dir, fast, _ := slow(t)
+	os.MkdirAll(dir, 0o755)
+	bad := filepath.Join(dir, "Film 1 (1960) [1].mkv")
+	os.WriteFile(bad, video[:500], 0o644)
+	os.WriteFile(filepath.Join(dir, "Film 2 (1960) [2].mp4"), video[:500], 0o644)
+	ds, err := job.Check(dir, "film 1")
+	if err != nil || len(ds) != 1 || ds[0].Path != bad {
+		t.Fatalf("%+v %v", ds, err)
+	}
+	started := make(chan struct{}, 1000)
+	r, _ := w.Runner(func(e job.Event) {
+		if e.Done > 1<<20 {
+			select {
+			case started <- struct{}{}:
+			default:
+			}
+		}
+	})
+	ctx, stop := context.WithCancel(context.Background())
+	done := make(chan error)
+	go func() { done <- r.Repair(ctx, ds[0]) }()
+	<-started
+	if b, _ := os.ReadFile(bad); len(b) != 500 {
+		t.Error("touched it before the new one was ready")
+	}
+	stop()
+	if err := <-done; err != context.Canceled {
+		t.Error(err)
+	}
+	if b, _ := os.ReadFile(bad); len(b) != 500 {
+		t.Error("touched it after being stopped")
+	}
+	close(fast)
+	if err := r.Repair(context.Background(), ds[0]); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(bad); !os.IsNotExist(err) {
+		t.Error("old one is still there")
+	}
+	if st, err := os.Stat(filepath.Join(dir, "Film 1 (1960) [1].mp4")); err != nil || st.Size() != 40<<20 {
+		t.Error(err)
+	}
+}

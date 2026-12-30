@@ -148,7 +148,7 @@ func TestRepairKeepsOldFileOnFailure(t *testing.T) {
 	os.WriteFile(good, video[:500], 0o644)
 	os.WriteFile(bad, video[:500], 0o644)
 	os.WriteFile(filepath.Join(c.DownloadDir, "[Group] holiday.mp4"), nil, 0o644)
-	ds, err := job.Check(c.DownloadDir)
+	ds, err := job.Check(c.DownloadDir, "")
 	if err != nil || len(ds) != 2 {
 		t.Fatalf("%v %v", ds, err)
 	}

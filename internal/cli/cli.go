@@ -586,13 +586,14 @@ func (a *app) missing() *cobra.Command {
 func (a *app) check() *cobra.Command {
 	var fix bool
 	c := &cobra.Command{
-		Use: "check", Short: "Find incomplete or broken files", Args: cobra.NoArgs,
-		RunE: func(c *cobra.Command, _ []string) error {
+		Use: "check [title]", Short: "Find incomplete or broken files, in everything or one title",
+		Example: "  iris check\n  iris check Night of the Living Dead --fix",
+		RunE: func(c *cobra.Command, args []string) error {
 			cfg, err := a.load()
 			if err != nil {
 				return err
 			}
-			bad, err := job.Check(cfg.DownloadDir)
+			bad, err := job.Check(cfg.DownloadDir, strings.Join(args, " "))
 			if err != nil {
 				return err
 			}

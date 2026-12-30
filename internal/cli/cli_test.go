@@ -3,6 +3,7 @@ package cli
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"encoding/binary"
 	"encoding/json"
 	"fmt"
@@ -62,7 +63,9 @@ func newEnv(t *testing.T) env {
 				w.WriteHeader(401)
 			}
 		case "/repos/caelen-cater/iris/releases/latest":
-			fmt.Fprintf(w, `{"tag_name":"v2.1.0","assets":[{"name":"iris-%s-%s","size":%d,"browser_download_url":"%s/new"}]}`, runtime.GOOS, runtime.GOARCH, len(program), s.URL)
+			fmt.Fprintf(w, `{"tag_name":"v2.1.0","assets":[{"name":"iris-%s-%s","size":%d,"browser_download_url":"%[4]s/new"},{"name":"checksums.txt","browser_download_url":"%[4]s/sums"}]}`, runtime.GOOS, runtime.GOARCH, len(program), s.URL)
+		case "/sums":
+			fmt.Fprintf(w, "%x  iris-%s-%s\n", sha256.Sum256([]byte(program)), runtime.GOOS, runtime.GOARCH)
 		case "/new":
 			w.Write([]byte(program))
 		case "/file":
@@ -491,6 +494,33 @@ func TestPause(t *testing.T) {
 	check("isn't a queue ID", 2, "pause", "x")
 	e.run("queue", "resume")
 	check("saved=1", 0, "run")
+}
+
+func TestCheckOneTitle(t *testing.T) {
+	e := newEnv(t)
+	e.configure()
+	bad := map[string]string{}
+	for _, n := range []string{"1", "2"} {
+		bad[n] = filepath.Join(e.dir, "Film "+n+" (1960) ["+n+"].mp4")
+		os.WriteFile(bad[n], []byte("not a video"), 0o644)
+	}
+	if code, out, _ := e.run("check", "film", "2"); code != 1 || strings.Contains(out, "Film 1") || !strings.Contains(out, "Film 2") {
+		t.Errorf("%d %s", code, out)
+	}
+	if code, _, err := e.run("check", "film"); code != 1 || !strings.Contains(err, "did you mean: Film 1 (1960), Film 2 (1960)") {
+		t.Errorf("%d %s", code, err)
+	}
+	// Film 2 can't be found, so only film 1 is replaced
+	if code, out, err := e.run("check", "--fix", "film 1"); code != 0 {
+		t.Errorf("%d %s%s", code, out, err)
+	}
+	if code, _, _ := e.run("check", "--fix", "film 2"); code != 1 {
+		t.Errorf("film 2 gave %d", code)
+	}
+	one, _ := os.Stat(bad["1"])
+	if two, err := os.ReadFile(bad["2"]); one.Size() < 1000 || err != nil || string(two) != "not a video" {
+		t.Error("wrong files changed")
+	}
 }
 
 func TestHelp(t *testing.T) {
