@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/url"
+	"regexp"
 	"strconv"
 	"strings"
 	"time"
@@ -41,6 +42,16 @@ func (m Media) Name() string {
 	}
 	return m.Title + " (" + m.Year + ")"
 }
+
+// Split takes the year back off a title made by Name
+func (m Media) Split() Media {
+	if p := named.FindStringSubmatch(m.Title); p != nil {
+		m.Title, m.Year = p[1], p[2]
+	}
+	return m
+}
+
+var named = regexp.MustCompile(`^(.+) \((\d{4})\)$`)
 
 type Episode struct {
 	Season  int    `json:"season_number"`

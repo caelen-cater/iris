@@ -23,12 +23,13 @@ const (
 	Waiting State = "waiting"
 	Running State = "running"
 	Failed  State = "failed"
+	Held    State = "paused"
 )
 
 var (
 	ErrQueued  = errors.New("already in the queue")
 	ErrMissing = errors.New("not in the queue")
-	ErrRunning = errors.New("downloading right now")
+	ErrRunning = errors.New("downloading right now, pause it first")
 )
 
 type Item struct {
@@ -42,9 +43,12 @@ type Item struct {
 	Profile  string    `json:"profile,omitempty"`
 	Priority *int      `json:"priority,omitempty"`
 	State    State     `json:"state"`
-	Tries    int       `json:"tries,omitempty"`
-	RetryAt  time.Time `json:"retry_at,omitzero"`
-	Error    string    `json:"error,omitempty"`
+	Paused   bool      `json:"paused,omitempty"`
+	// The next resumed hook has already run
+	Quiet   bool      `json:"quiet,omitempty"`
+	Tries   int       `json:"tries,omitempty"`
+	RetryAt time.Time `json:"retry_at,omitzero"`
+	Error   string    `json:"error,omitempty"`
 	// Qualities there were when the one asked for was missing
 	Available []string  `json:"available,omitzero"`
 	Added     time.Time `json:"added"`
@@ -75,8 +79,9 @@ func Open() (Queue, error) {
 }
 
 type file struct {
-	Next  int    `json:"next"`
-	Items []Item `json:"items"`
+	Next   int    `json:"next"`
+	Paused bool   `json:"paused,omitempty"`
+	Items  []Item `json:"items"`
 }
 
 func (q Queue) read() (file, error) {
@@ -154,7 +159,7 @@ func (q Queue) Remove(id int) error {
 		if err != nil {
 			return err
 		}
-		if f.Items[i].State == Running {
+		if f.Items[i].State == Running && !f.Items[i].Paused && !f.Paused {
 			return ErrRunning
 		}
 		f.Items = append(f.Items[:i], f.Items[i+1:]...)
@@ -167,6 +172,9 @@ func (q Queue) Retry(id int) error {
 		i, err := f.find(id)
 		if err != nil {
 			return err
+		}
+		if f.Items[i].Paused {
+			return ErrPaused
 		}
 		if it := &f.Items[i]; it.State != Running {
 			it.State, it.Tries, it.RetryAt, it.Error, it.Available = Waiting, 0, time.Time{}, "", nil
@@ -206,6 +214,9 @@ func (w Worker) Close() { w.l.Unlock() }
 
 func (w Worker) Next(now time.Time) (it Item, ok bool, err error) {
 	err = w.q.edit(func(f *file) error {
+		if f.Paused {
+			return nil
+		}
 		// Skip shows already downloading
 		busy := map[string]bool{}
 		for _, x := range f.Items {
@@ -214,9 +225,10 @@ func (w Worker) Next(now time.Time) (it Item, ok bool, err error) {
 			}
 		}
 		for i, x := range f.Items {
-			if x.State == Waiting && !x.RetryAt.After(now) && !busy[fmt.Sprint(x.Kind, x.TMDB)] {
+			if x.State == Waiting && !x.Paused && !x.RetryAt.After(now) && !busy[fmt.Sprint(x.Kind, x.TMDB)] {
 				f.Items[i].State = Running
 				it, ok = f.Items[i], true
+				f.Items[i].Quiet = false
 				return nil
 			}
 		}

@@ -32,6 +32,7 @@ import (
 
 var (
 	ErrBusy    = errors.New("already being downloaded")
+	ErrPaused  = errors.New("paused")
 	ErrPending = errors.New("your debrid service is still getting this one")
 	ErrAccount = errors.New("your debrid service refused your account, check your key and subscription")
 )
@@ -103,6 +104,8 @@ type Runner struct {
 	Hooks                  *hook.Runner
 	// Something else will try again if this fails
 	Retries bool
+	// The resumed hook has already run
+	Quiet bool
 }
 
 func New(c config.Config, on func(Event)) (*Runner, error) {
@@ -234,7 +237,10 @@ func (r *Runner) run(ctx context.Context, q Request, media *tmdb.Media) error {
 		t := todo[i]
 		fetched, err := r.one(ctx, s, m, t, want, first)
 		if ctx.Err() != nil {
-			t.life.stopped()
+			// Whoever paused it runs the hook
+			if context.Cause(ctx) != ErrPaused {
+				t.life.stopped()
+			}
 			return false
 		}
 		before := errs[i]

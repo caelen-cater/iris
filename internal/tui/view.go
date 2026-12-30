@@ -163,7 +163,11 @@ func (m *model) progress(a worker.Active) string {
 	case job.Starting:
 		return name + "  " + dim.Render("Looking for it")
 	case job.Waiting:
-		return name + "  " + wrong.Render("Connection lost, trying again")
+		why := a.Note
+		if why == "" {
+			why = "connection lost"
+		}
+		return name + "  " + wrong.Render(short("Trying again, "+why, max(m.w-min(40, m.w/3)-6, 5)))
 	}
 	bar, text := dim.Render(strings.Repeat("─", width)), format.Size(a.Done)
 	if a.Total > 0 {

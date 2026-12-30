@@ -464,6 +464,35 @@ func TestServices(t *testing.T) {
 	}
 }
 
+func TestPause(t *testing.T) {
+	e := newEnv(t)
+	e.configure()
+	e.run("add", "movie", "1")
+	check := func(want string, code int, args ...string) {
+		t.Helper()
+		c, out, errOut := e.run(append([]string{"queue"}, args...)...)
+		if c != code || !strings.Contains(out+errOut, want) {
+			t.Errorf("%v gave %d\n%s%s", args, c, out, errOut)
+		}
+	}
+	check(`paused id=1 title="Film 1 (1960)"`, 0, "pause", "1")
+	check("already paused id=1", 0, "pause", "1")
+	check(`"state":"paused"`, 0, "--json")
+	check("paused the queue", 0, "pause")
+	check("the queue is already paused", 0, "pause")
+	check("the queue is paused, carry on with", 0)
+	check("the queue is paused, carry on with", 0, "run")
+	check("still paused by itself id=1", 0, "resume")
+	check("the queue isn't paused", 0, "resume")
+	check(`"state":"waiting"`, 0, "resume", "1", "--json")
+	check("not paused id=1", 0, "resume", "1")
+	check(`{"changed":true,"paused":true}`, 0, "pause", "--json")
+	check("not in the queue", 1, "pause", "9")
+	check("isn't a queue ID", 2, "pause", "x")
+	e.run("queue", "resume")
+	check("saved=1", 0, "run")
+}
+
 func TestHelp(t *testing.T) {
 	e := newEnv(t)
 	for _, args := range [][]string{{"--help"}, {"help"}, {}} {

@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -100,6 +101,12 @@ func (b *board) event(item int, e job.Event) {
 	}
 }
 
+func (b *board) drop(item int) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.s.Active = slices.DeleteFunc(b.s.Active, func(a Active) bool { return a.Item == item })
+}
+
 func (b *board) problem(err error) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
@@ -163,15 +170,24 @@ func (w Worker) Run(ctx context.Context, drain bool) (failed int, err error) {
 	slots := job.NewSlots(w.Parallel)
 	b := &board{hooks: w.Hooks}
 	var onMu sync.Mutex
-	done := make(chan error)
-	running := 0
+	type result struct {
+		id  int
+		err error
+	}
+	done := make(chan result)
+	running := map[int]context.CancelCauseFunc{}
 	for {
 		var problem error
 		// Apply a changed speed limit to downloads already running
 		if c, err := config.Load(); err == nil {
 			throttle.Shared.Set(c.SpeedLimit, c.SpeedHours)
 		}
-		for running < slots.N && ctx.Err() == nil {
+		if ids, err := h.Stopped(slices.Collect(maps.Keys(running))); err == nil {
+			for _, id := range ids {
+				running[id](job.ErrPaused)
+			}
+		}
+		for len(running) < slots.N && ctx.Err() == nil {
 			id := new(int)
 			r, err := w.Runner(func(e job.Event) {
 				b.event(*id, e)
@@ -193,11 +209,12 @@ func (w Worker) Run(ctx context.Context, drain bool) (failed int, err error) {
 			if !ok {
 				break
 			}
-			*id, r.Slots, r.Hooks, r.Retries = it.ID, slots, w.Hooks, !it.LastTry()
-			running++
-			go func() { done <- w.do(ctx, h, r, it) }()
+			*id, r.Slots, r.Hooks, r.Retries, r.Quiet = it.ID, slots, w.Hooks, !it.LastTry(), it.Quiet
+			ctx, stop := context.WithCancelCause(ctx)
+			running[it.ID] = stop
+			go func() { done <- result{it.ID, w.do(ctx, h, r, it)} }()
 		}
-		if running == 0 && (drain || ctx.Err() != nil) {
+		if len(running) == 0 && (drain || ctx.Err() != nil) {
 			return failed, problem
 		}
 		b.problem(problem)
@@ -209,12 +226,14 @@ func (w Worker) Run(ctx context.Context, drain bool) (failed int, err error) {
 		}
 		select {
 		case <-stopped:
-		case err := <-done:
-			running--
-			if err != nil {
+		case d := <-done:
+			running[d.id](nil)
+			delete(running, d.id)
+			b.drop(d.id)
+			if d.err != nil {
 				failed++
 			}
-			if running == 0 && ctx.Err() == nil && w.empty() {
+			if len(running) == 0 && ctx.Err() == nil && w.empty() {
 				w.Hooks.Fire(hook.Details{Event: "queue-finished"})
 			}
 		case <-time.After(w.Poll):
@@ -233,8 +252,15 @@ func (w Worker) do(ctx context.Context, h queue.Worker, r *job.Runner, it queue.
 		Kind: it.Kind, ID: it.TMDB, Seasons: it.Seasons, Episodes: it.Episodes,
 		Quality: it.Quality, Profile: it.Profile, Priority: it.Priority, Title: it.Title,
 	})
-	if ctx.Err() != nil {
-		return errors.Join(ctx.Err(), h.PutBack(it.ID))
+	if err != nil && ctx.Err() != nil {
+		back := h.PutBack(it.ID)
+		if errors.Is(back, queue.ErrMissing) {
+			back = nil // Removed while it was stopping
+		}
+		if context.Cause(ctx) == job.ErrPaused {
+			return back
+		}
+		return errors.Join(ctx.Err(), back)
 	}
 	if job.OnlyOpen(err) {
 		return errors.Join(err, h.Later(it.ID, time.Now().Add(5*time.Minute), err))

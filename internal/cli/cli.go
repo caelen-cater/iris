@@ -390,6 +390,9 @@ func (a *app) add() *cobra.Command {
 				return a.object(it)
 			}
 			fmt.Fprintf(a.out, "queued id=%d title=%q\n", it.ID, it.Title)
+			if all, err := q.Paused(); err == nil && all {
+				fmt.Fprintln(a.out, "the queue is paused, carry on with: iris queue resume")
+			}
 			if _, ok := worker.Current(); !ok {
 				fmt.Fprintln(a.out, "no worker is running, start one with: iris worker install")
 			}
@@ -431,6 +434,16 @@ func (a *app) queue() *cobra.Command {
 			if err != nil {
 				return err
 			}
+			all, err := q.Paused()
+			if err != nil {
+				return err
+			}
+			for i := range items {
+				items[i] = items[i].Shown(all)
+			}
+			if all && !a.json {
+				fmt.Fprintln(a.out, "the queue is paused, carry on with: iris queue resume")
+			}
 			if a.json {
 				for _, it := range items {
 					a.object(it)
@@ -451,6 +464,8 @@ func (a *app) queue() *cobra.Command {
 	c.AddCommand(
 		each("remove", "Take items out", queue.Queue.Remove),
 		each("retry", "Try failed items again now", queue.Queue.Retry),
+		a.pause("pause", "Pause the whole queue, or only some items", true),
+		a.pause("resume", "Carry on with the whole queue, or only some items", false),
 		&cobra.Command{Use: "run", Short: "Work through the queue once, then exit", Args: cobra.NoArgs,
 			RunE: func(c *cobra.Command, _ []string) error { return a.work(c.Context(), true) }},
 	)
@@ -513,6 +528,9 @@ func (a *app) work(ctx context.Context, drain bool) error {
 		return err
 	}
 	p.summary()
+	if all, err := q.Paused(); err == nil && all && drain && !a.json {
+		fmt.Fprintln(a.out, "the queue is paused, carry on with: iris queue resume")
+	}
 	if drain && failed > 0 {
 		return said{errors.New("some items failed")}
 	}

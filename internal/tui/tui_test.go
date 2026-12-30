@@ -255,3 +255,29 @@ func TestHooks(t *testing.T) {
 		t.Error(m.render())
 	}
 }
+
+func TestPause(t *testing.T) {
+	m, url := newTest(t)
+	setUp(t, m, url)
+	press(m, "film", "enter", "enter")
+	press(m, "/pause", "enter")
+	if s := m.render(); !strings.Contains(s, "Resume everything") || !strings.Contains(s, "Paused") {
+		t.Error(s)
+	}
+	press(m, "enter")
+	if held, _ := m.q.Paused(); held || !strings.Contains(m.render(), "Pause everything") {
+		t.Error(m.render())
+	}
+	press(m, "down", "enter", "enter")
+	if items, _ := m.q.Items(); !items[0].Paused {
+		t.Errorf("%+v\n%s", items, m.render())
+	}
+	press(m, "esc", "/queue", "enter", "down", "enter")
+	if s := m.render(); !strings.Contains(s, "Resume") || strings.Contains(s, "Try again") {
+		t.Error(s)
+	}
+	press(m, "enter")
+	if items, _ := m.q.Items(); items[0].Paused {
+		t.Errorf("%+v", items)
+	}
+}

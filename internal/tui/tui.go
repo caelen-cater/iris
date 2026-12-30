@@ -83,6 +83,7 @@ type model struct {
 	results   []doctor.Result
 	picked    int
 	items     []queue.Item
+	held      bool // Whole queue is paused
 	installed bool
 
 	// Worker running inside this window, unless one is installed
@@ -202,6 +203,9 @@ func (m *model) work() tea.Cmd {
 func (m *model) refresh() {
 	if items, err := m.q.Items(); err == nil {
 		m.items = items
+	}
+	if held, err := m.q.Paused(); err == nil {
+		m.held = held
 	}
 	m.installed = service.Installed()
 	m.state, m.up = worker.Current()
@@ -402,6 +406,8 @@ func (m *model) typing() bool { return m.ask == nil && strings.HasPrefix(m.in.Va
 func (m *model) commands() []row {
 	all := []row{
 		{title: "/queue", detail: "See what's waiting", act: func() tea.Cmd { return m.open(queued) }},
+		{title: "/pause", detail: "Pause the whole queue", act: func() tea.Cmd { return m.pauseAll(true) }},
+		{title: "/resume", detail: "Carry on with the queue", act: func() tea.Cmd { return m.pauseAll(false) }},
 		{title: "/missing", detail: "Fill gaps in the shows you have", act: m.fillGaps},
 		{title: "/check", detail: "Look for damaged files", act: m.check},
 		{title: "/doctor", detail: "Test your settings, accounts and worker", act: m.checkUp},
@@ -470,8 +476,14 @@ func (m *model) rows() []row {
 			out = append(out, row{title: x.Name(), detail: kind, act: func() tea.Cmd { return m.choose(x) }})
 		}
 	case queued:
+		if m.held {
+			out = append(out, row{title: "Resume everything", detail: "The queue is paused", act: func() tea.Cmd { return m.pauseAll(false) }})
+		} else if len(m.items) > 0 {
+			out = append(out, row{title: "Pause everything", detail: m.counts(), act: func() tea.Cmd { return m.pauseAll(true) }})
+		}
 		for _, it := range m.items {
-			r := row{title: it.Title, detail: describe(it), bad: it.Error != "" && it.State != queue.Running}
+			it.State = it.Status(m.held)
+			r := row{title: it.Title, detail: describe(it), bad: it.Error != "" && it.State != queue.Running && it.State != queue.Held}
 			r.act = func() tea.Cmd {
 				m.picked = it.ID
 				return m.open(item)
@@ -495,11 +507,29 @@ func (m *model) rows() []row {
 				return m.open(queued)
 			}
 		}
-		return []row{
-			{title: "Try again now", detail: it.Title, act: act("Trying again:", m.q.Retry)},
+		hold := func(on bool) func(int) error {
+			return func(id int) error {
+				_, _, err := worker.Pause(m.q, m.hooks, id, on)
+				return err
+			}
+		}
+		first := row{title: "Pause", detail: it.Title, act: act("Paused", hold(true))}
+		switch {
+		case it.Paused && m.held:
+			first = row{title: "Resume", detail: "The whole queue is paused too", act: act("Resumed", hold(false))}
+		case it.Paused:
+			first = row{title: "Resume", detail: it.Title, act: act("Resumed", hold(false))}
+		case it.State == queue.Failed:
+			first = row{title: "Try again now", detail: it.Title, act: act("Trying again:", m.q.Retry)}
+		}
+		out = []row{first}
+		if it.State == queue.Waiting && !it.Paused && it.Error != "" {
+			out = append(out, row{title: "Try again now", detail: it.Title, act: act("Trying again:", m.q.Retry)})
+		}
+		return append(out, []row{
 			{title: "Remove", detail: "Files already downloaded stay", act: act("Removed", m.q.Remove)},
 			{title: "Back", act: func() tea.Cmd { return m.open(queued) }},
-		}
+		}...)
 	case settings:
 		for _, f := range config.Fields {
 			v := f.Show(m.cfg)
@@ -543,16 +573,36 @@ func (m *model) rows() []row {
 	return out
 }
 
+func (m *model) pauseAll(on bool) tea.Cmd {
+	changed, err := worker.PauseAll(m.q, m.hooks, on)
+	word := "resumed"
+	if on {
+		word = "paused"
+	}
+	switch {
+	case err != nil:
+		m.fail(err)
+	case !changed && on:
+		m.say("The queue is already paused")
+	case !changed:
+		m.say("The queue isn't paused")
+	default:
+		m.say("Queue " + word)
+	}
+	m.refresh()
+	return m.open(queued)
+}
+
 func (m *model) counts() string {
 	n := map[queue.State]int{}
 	for _, it := range m.items {
-		n[it.State]++
+		n[it.Status(m.held)]++
 	}
 	var out []string
 	for _, s := range []struct {
 		state queue.State
 		word  string
-	}{{queue.Running, "downloading"}, {queue.Waiting, "waiting"}, {queue.Failed, "failed"}} {
+	}{{queue.Running, "downloading"}, {queue.Waiting, "waiting"}, {queue.Held, "paused"}, {queue.Failed, "failed"}} {
 		if n[s.state] > 0 {
 			out = append(out, strconv.Itoa(n[s.state])+" "+s.word)
 		}
@@ -564,7 +614,7 @@ func (m *model) counts() string {
 }
 
 func describe(it queue.Item) string {
-	d := map[queue.State]string{queue.Running: "Downloading", queue.Waiting: "Waiting", queue.Failed: "Failed"}[it.State]
+	d := map[queue.State]string{queue.Running: "Downloading", queue.Waiting: "Waiting", queue.Failed: "Failed", queue.Held: "Paused"}[it.State]
 	if it.Profile != "" {
 		d += ", " + it.Profile + " profile"
 	}

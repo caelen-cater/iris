@@ -19,6 +19,7 @@ type life struct {
 	runtime time.Duration
 	// Hold back the failed hook if there will be another try
 	retries bool
+	quiet   bool
 
 	started, paused, ready, whole bool
 	// Where the speed is measured from
@@ -28,7 +29,7 @@ type life struct {
 }
 
 func (r *Runner) follow(m tmdb.Media, ep *tmdb.Episode) *life {
-	l := &life{hooks: r.Hooks, d: hook.For(m), retries: r.Retries}
+	l := &life{hooks: r.Hooks, d: hook.For(m), retries: r.Retries, quiet: r.Quiet}
 	if ep != nil {
 		l.d.Season, l.d.Episode = strconv.Itoa(ep.Season), strconv.Itoa(ep.Number)
 	}
@@ -61,8 +62,11 @@ func (l *life) progress(file, quality string, done, total int64) {
 	if event != "" || done < l.from {
 		l.started, l.paused, l.from, l.since = true, false, done, now
 	}
-	if event != "" {
+	if event != "" && !(l.quiet && event == "resumed") {
 		l.fire(event)
+	}
+	if event != "" {
+		l.quiet = false
 	}
 	// Opening the file is slow, so don't look too often
 	if l.ready || !l.enough(now, done, total) || now.Sub(l.looked) < time.Second {
