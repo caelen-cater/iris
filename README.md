@@ -2,9 +2,23 @@
 
 Automates finding, downloading, and organizing media from multiple sources into a clean, ready-to-use library for your streaming setup.
 
-Give it your media service, tell it what you want, and it downloads everything through Real-Debrid and names it so Plex and Jellyfin pick it up.
+Give it a Stremio add-on, tell it what you want, and it downloads and names everything so Plex and Jellyfin pick it up.
 
-There's no source built in. Only download what you have the right to.
+## Sources
+
+Iris doesn't host or include any media, and there's no source built in. You add your own.
+
+Public domain add-ons that work:
+
+- [Archive.org](https://stremio-addons.net/addons/archive.org), tested with A Trip to the Moon (1902) and The Great Train Robbery (1903)
+
+It matches by title, so you can end up with a different film, or one that isn't public domain. If you're not sure, look it up on [archive.org](https://archive.org) first.
+
+## Intended use
+
+Iris is for media you have the right to download, like public domain films, your own files, or anything you have permission for. Public domain rules are different in every country, so check yours.
+
+Don't use it for piracy. Issues asking for help with pirated media or pirate sources will be closed.
 
 ## Install
 
@@ -32,7 +46,7 @@ go build ./cmd/iris
 iris setup
 ```
 
-It asks for your TMDB token, Real-Debrid key, service URL and a download folder. After that, just run `iris`.
+It asks for your TMDB token, a Stremio add-on and a download folder. Real-Debrid is optional. After that, just run `iris`.
 
 If something isn't working, run `iris doctor`.
 
@@ -42,12 +56,13 @@ If something isn't working, run `iris doctor`.
 |---|---|
 | `iris` | Opens the full-screen version |
 | `iris search <title>` | Finds a TMDB ID |
-| `iris get movie 10331` | Downloads a film |
+| `iris get movie 775` | Downloads a film |
 | `iris get tv <tmdb id> -s 1 -e 2-5` | Downloads episodes |
 | `iris add tv <tmdb id>` | Adds to the queue |
-| `iris queue` | Shows the queue. Also `retry`, `remove` and `run` |
+| `iris queue` | Shows the queue. Also `pause`, `resume`, `retry`, `remove` and `run` |
 | `iris missing` | Downloads episodes missing from your library |
 | `iris check --fix` | Finds broken files and downloads them again |
+| `iris services` | Shows your add-ons. Also `add` and `remove` |
 | `iris worker install` | Runs the queue in the background |
 | `iris config` | Shows your settings |
 | `iris profiles` | Shows your profiles |
@@ -61,16 +76,21 @@ Shows finish the first episode before starting the rest, so you can start watchi
 
 `--dry-run` shows what would be downloaded and where it would go. `--debug` shows every connection, with keys and links hidden.
 
-## Service format
+## Services
 
-Iris asks your service for streams here:
-
-```
-{service_url}/realdebrid={key}/stream/movie/{imdb id}.json
-{service_url}/realdebrid={key}/stream/series/{imdb id}:{season}:{episode}.json
+```bash
+iris services add https://example.com/manifest.json
 ```
 
-The answer looks like `{"streams": [{"name": "1080p", "title": "...", "url": "https://..."}]}`. The quality comes from `name` or `title`.
+Any Stremio add-on with direct links works. Torrents are skipped. If the add-on has a settings page, set it up there first and copy the link it gives you, including your debrid key if it needs one.
+
+You can add more than one. Iris checks all of them, and your order decides who goes first when they have the same quality.
+
+## Quality
+
+By default you get the highest quality there is. If you pick one with `--quality`, you only get that one. If it's not there, Iris stops and shows what is.
+
+It tries up to 5 copies before giving up on a quality, and skips videos that are way too short, since those are usually trailers or the wrong film.
 
 ## Files
 
@@ -89,7 +109,7 @@ Change them in `iris`, or with `iris config set quality 1080p`.
 
 | Setting | Example | |
 |---|---|---|
-| `quality` | `1080p` | Uses the next one up if it isn't there, then down |
+| `quality` | `1080p` | `best` for the highest |
 | `hdr` | `yes` | `yes`, `no`, or a list from `dv`, `hdr10+`, `hdr10` and `hlg` |
 | `codecs` | `av1, hevc, h264` | In order, `vp9` works too |
 | `audio_languages` | `en, ja` | In order, comes before quality |
@@ -110,10 +130,14 @@ iris config set quality 4k --profile tv
 ```
 
 ```bash
-iris get movie 10331 --profile tv
+iris get movie 775 --profile tv
 ```
 
 Anything already in your library is skipped, even in another quality. To keep both, give the profile its own `download_dir`.
+
+## Pausing
+
+`iris queue pause` pauses everything, and `iris queue pause 3` only pauses item 3. `iris queue resume` works the same way.
 
 ## Hooks
 
@@ -132,7 +156,7 @@ ready = ['vlc "$IRIS_FILE" &']
 | `ready` | Enough is downloaded to start watching |
 | `finished` | Download finished and in your library |
 | `failed` | Download failed |
-| `paused` | Stopped or lost connection |
+| `paused` | Paused, stopped or lost connection |
 | `resumed` | Carried on |
 | `queue-finished` | Nothing left to download |
 

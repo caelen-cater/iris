@@ -300,7 +300,7 @@ func (a *app) get() *cobra.Command {
 	var dry bool
 	c := &cobra.Command{
 		Use: "get movie|tv <tmdb id>", Short: "Download now", Args: cobra.ExactArgs(2),
-		Example: "  iris get movie 10331\n  iris get tv 1234 -s 1 -e 2-5\n  iris get movie 10331 --output /srv/film.mp4",
+		Example: "  iris get movie 775\n  iris get tv <tmdb id> -s 1 -e 2-5\n  iris get movie 775 --output /srv/film.mp4",
 		RunE: func(c *cobra.Command, args []string) error {
 			k, id, err := target(args)
 			if err == nil {
