@@ -23,16 +23,21 @@ import (
 	"github.com/caelen-cater/iris/internal/netx"
 )
 
-const latest = "/repos/caelen-cater/iris/releases/latest"
+const (
+	latest    = "/repos/caelen-cater/iris/releases/latest"
+	checksums = "checksums.txt"
+)
 
 var ErrNone = errors.New("there are no releases yet")
 
 type Release struct {
 	Version string
+	Name    string
 	// Empty if there's no build for this computer
-	URL    string
-	Size   int64
-	Digest string
+	URL  string
+	Size int64
+	// List of checksums for every file
+	Sums string
 }
 
 type Client struct {
@@ -92,10 +97,9 @@ func (c Client) Latest(ctx context.Context) (Release, error) {
 	var x struct {
 		Tag    string `json:"tag_name"`
 		Assets []struct {
-			Name   string `json:"name"`
-			URL    string `json:"browser_download_url"`
-			Size   int64  `json:"size"`
-			Digest string `json:"digest"`
+			Name string `json:"name"`
+			URL  string `json:"browser_download_url"`
+			Size int64  `json:"size"`
 		} `json:"assets"`
 	}
 	if err := json.NewDecoder(res.Body).Decode(&x); err != nil {
@@ -104,10 +108,13 @@ func (c Client) Latest(ctx context.Context) (Release, error) {
 	if !semver.IsValid(tag(x.Tag)) {
 		return Release{}, fmt.Errorf("the latest release is tagged %q, which isn't a version", x.Tag)
 	}
-	r := Release{Version: strings.TrimPrefix(x.Tag, "v")}
+	r := Release{Version: strings.TrimPrefix(x.Tag, "v"), Name: "iris-" + runtime.GOOS + "-" + runtime.GOARCH + suffix()}
 	for _, a := range x.Assets {
-		if a.Name == "iris-"+runtime.GOOS+"-"+runtime.GOARCH+suffix() {
-			r.URL, r.Size, r.Digest = a.URL, a.Size, a.Digest
+		switch a.Name {
+		case r.Name:
+			r.URL, r.Size = a.URL, a.Size
+		case checksums:
+			r.Sums = a.URL
 		}
 	}
 	return r, nil
@@ -127,8 +134,15 @@ func (c Client) apply(ctx context.Context, r Release) error {
 	if r.URL == "" {
 		return fmt.Errorf("%s has no build for %s %s yet, try again in a few minutes", r.Version, runtime.GOOS, runtime.GOARCH)
 	}
+	if r.Sums == "" {
+		return fmt.Errorf("%s has no %s to check the download against, nothing was changed", r.Version, checksums)
+	}
 	ctx, cancel := context.WithTimeout(ctx, 15*time.Minute)
 	defer cancel()
+	want, err := c.checksum(ctx, r)
+	if err != nil {
+		return err
+	}
 	exe, err := filepath.EvalSymlinks(c.Exe)
 	if err != nil {
 		return err
@@ -148,7 +162,7 @@ func (c Client) apply(ctx context.Context, r Release) error {
 		return err
 	}
 	defer os.Remove(f.Name())
-	if err := errors.Join(c.fetch(ctx, r, f), f.Sync(), f.Close()); err != nil {
+	if err := errors.Join(c.fetch(ctx, r, want, f), f.Sync(), f.Close()); err != nil {
 		return err
 	}
 	if err := os.Chmod(f.Name(), st.Mode().Perm()); err != nil {
@@ -165,7 +179,29 @@ func (c Client) apply(ctx context.Context, r Release) error {
 	return swap(f.Name(), exe)
 }
 
-func (c Client) fetch(ctx context.Context, r Release, to io.Writer) error {
+// Look up the published checksum for this computer's build
+func (c Client) checksum(ctx context.Context, r Release) (string, error) {
+	res, err := c.get(ctx, r.Sums)
+	if err != nil {
+		return "", err
+	}
+	defer res.Body.Close()
+	if res.StatusCode != http.StatusOK {
+		return "", netx.Refuse(res)
+	}
+	b, err := io.ReadAll(io.LimitReader(res.Body, 64<<10))
+	if err != nil {
+		return "", netx.Scrub(err)
+	}
+	for l := range strings.Lines(string(b)) {
+		if f := strings.Fields(l); len(f) == 2 && strings.TrimPrefix(f[1], "*") == r.Name && len(f[0]) == sha256.Size*2 {
+			return strings.ToLower(f[0]), nil
+		}
+	}
+	return "", fmt.Errorf("%s for %s doesn't list %s, nothing was changed", checksums, r.Version, r.Name)
+}
+
+func (c Client) fetch(ctx context.Context, r Release, want string, to io.Writer) error {
 	res, err := c.get(ctx, r.URL)
 	if err != nil {
 		return err
@@ -179,8 +215,8 @@ func (c Client) fetch(ctx context.Context, r Release, to io.Writer) error {
 	if err != nil {
 		return netx.Scrub(err)
 	}
-	if want, ok := strings.CutPrefix(r.Digest, "sha256:"); n != r.Size || ok && want != hex.EncodeToString(h.Sum(nil)) {
-		return errors.New("the download arrived damaged, try again")
+	if n != r.Size || want != hex.EncodeToString(h.Sum(nil)) {
+		return errors.New("the download doesn't match its published checksum, nothing was changed")
 	}
 	return nil
 }
@@ -223,7 +259,7 @@ func (c Client) Check(ctx context.Context, current string) string {
 		if errors.Is(ctx.Err(), context.Canceled) {
 			return ""
 		}
-		if err == nil && r.URL != "" {
+		if err == nil && r.URL != "" && r.Sums != "" {
 			seen.Latest = r.Version
 		}
 		seen.At = time.Now()

@@ -11,3 +11,6 @@ for target in darwin/arm64 darwin/amd64 linux/arm64 linux/amd64 windows/arm64 wi
   CGO_ENABLED=0 GOOS=$os GOARCH=$arch go build -trimpath \
     -ldflags "-s -w -X main.version=${version#v}" -o "dist/iris-$os-$arch$ext" ./cmd/iris
 done
+
+# iris update refuses anything that isn't listed here
+(cd dist && shasum -a 256 iris-* > checksums.txt)

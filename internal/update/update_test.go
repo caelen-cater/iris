@@ -16,8 +16,8 @@ import (
 )
 
 type fake struct {
-	tag, body, digest, asset string
-	size, status, hits       int
+	tag, body, sums, asset, list string
+	size, status, hits           int
 }
 
 func setup(t *testing.T) (Client, *fake) {
@@ -25,7 +25,7 @@ func setup(t *testing.T) (Client, *fake) {
 		t.Skip("uses shell scripts as programs")
 	}
 	t.Setenv("XDG_STATE_HOME", t.TempDir())
-	f := &fake{tag: "v2.1.0", asset: "iris-" + runtime.GOOS + "-" + runtime.GOARCH, status: 200}
+	f := &fake{tag: "v2.1.0", asset: "iris-" + runtime.GOOS + "-" + runtime.GOARCH, list: "checksums.txt", status: 200}
 	f.program("2.1.0")
 	var s *httptest.Server
 	s = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -33,10 +33,14 @@ func setup(t *testing.T) (Client, *fake) {
 			w.Write([]byte(f.body))
 			return
 		}
+		if r.URL.Path == "/sums" {
+			w.Write([]byte(f.sums))
+			return
+		}
 		f.hits++
 		w.WriteHeader(f.status)
-		fmt.Fprintf(w, `{"tag_name":%q,"assets":[{"name":"iris-plan9-mips","size":1},{"name":%q,"size":%d,"digest":%q,"browser_download_url":"%s/file"}]}`,
-			f.tag, f.asset, f.size, f.digest, s.URL)
+		fmt.Fprintf(w, `{"tag_name":%q,"assets":[{"name":"iris-plan9-mips","size":1},{"name":%q,"size":%d,"browser_download_url":"%s/file"},{"name":%q,"size":9,"browser_download_url":"%s/sums"}]}`,
+			f.tag, f.asset, f.size, s.URL, f.list, s.URL)
 	}))
 	t.Cleanup(s.Close)
 	exe := filepath.Join(t.TempDir(), "iris")
@@ -49,7 +53,7 @@ func setup(t *testing.T) (Client, *fake) {
 func (f *fake) program(version string) {
 	f.body = "#!/bin/sh\necho iris version " + version + "\n"
 	f.size = len(f.body)
-	f.digest = fmt.Sprintf("sha256:%x", sha256.Sum256([]byte(f.body)))
+	f.sums = fmt.Sprintf("%064d  iris-plan9-mips\n%x  iris-%s-%s\n", 0, sha256.Sum256([]byte(f.body)), runtime.GOOS, runtime.GOARCH)
 }
 
 func TestUpdate(t *testing.T) {
@@ -85,8 +89,11 @@ func TestKeepsOldVersion(t *testing.T) {
 	}{
 		"same version":  {func(*fake) {}, "2.1.0", ""},
 		"older release": {func(*fake) {}, "2.10.0", ""},
-		"damaged":       {func(f *fake) { f.body = strings.Replace(f.body, "echo", "ecko", 1) }, "2.0.0", "damaged"},
-		"cut short":     {func(f *fake) { f.body = f.body[:10] }, "2.0.0", "damaged"},
+		"damaged":       {func(f *fake) { f.body = strings.Replace(f.body, "echo", "ecko", 1) }, "2.0.0", "doesn't match its published checksum"},
+		"cut short":     {func(f *fake) { f.body = f.body[:10] }, "2.0.0", "doesn't match its published checksum"},
+		"no checksums":  {func(f *fake) { f.list = "readme.txt" }, "2.0.0", "has no checksums.txt"},
+		"not listed":    {func(f *fake) { f.sums = f.sums[:80] }, "2.0.0", "doesn't list iris-"},
+		"empty list":    {func(f *fake) { f.sums = "" }, "2.0.0", "doesn't list iris-"},
 		"wrong version": {func(f *fake) { f.program("2.0.0") }, "2.0.0", "nothing was changed"},
 		"doesn't run":   {func(f *fake) { f.program("2.1.0\nexit 1") }, "2.0.0", "doesn't run"},
 		"no build":      {func(f *fake) { f.asset = "notes.txt" }, "2.0.0", "no build for"},
