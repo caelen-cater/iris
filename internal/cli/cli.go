@@ -120,7 +120,7 @@ func run(ctx context.Context, a *app, version string, args []string, errOut io.W
 }
 
 const about = `================================================
-                      IRIS
+          Iris - Media Downloader CLI
 ================================================
 
 Download films and shows into a tidy library.

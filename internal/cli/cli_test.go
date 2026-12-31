@@ -528,7 +528,7 @@ func TestHelp(t *testing.T) {
 	e := newEnv(t)
 	for _, args := range [][]string{{"--help"}, {"help"}, {}} {
 		code, out, _ := e.run(args...)
-		for _, want := range []string{"IRIS", "https://caelen.dev", "https://github.com/caelen-cater/iris", "Apache License", "--debug"} {
+		for _, want := range []string{"Iris - Media Downloader CLI", "https://caelen.dev", "https://github.com/caelen-cater/iris", "Apache License", "--debug"} {
 			if code != 0 || !strings.Contains(out, want) {
 				t.Errorf("%v gave %d without %s", args, code, want)
 			}
