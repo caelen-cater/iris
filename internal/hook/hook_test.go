@@ -21,7 +21,7 @@ func setup(t *testing.T, hooks map[string][]string) (config.Config, string) {
 	dir := t.TempDir()
 	t.Setenv("IRIS_CONFIG", filepath.Join(dir, "config.toml"))
 	c := config.Default()
-	c.RDKey, c.SearchKey, c.Proxy = "FAKE-RD-KEY", "FAKE-TMDB", "10.9.8.7:1080:bob:FAKE-PASS"
+	c.SearchKey, c.Proxy = "FAKE-TMDB", "10.9.8.7:1080:bob:FAKE-PASS"
 	c.Mirrors = []config.Mirror{{Name: "nas", Type: config.SFTP, Host: "nas", Password: "FAKE-SFTP"}, {Name: "b2", Type: config.S3, Bucket: "films", AccessKey: "FAKE-ACCESS", SecretKey: "FAKE-SECRET"}}
 	c.Services = []string{"https://addon.example/debrid=FAKE-ADDON-KEY|quality=1080p/manifest.json", "https://two.example/ZmFrZS1jb25maWctZm9yLXRlc3Rz/manifest.json"}
 	c.Hooks, c.HookTimeout = hooks, 1
@@ -54,7 +54,7 @@ func TestDetailsArriveSafely(t *testing.T) {
 func TestKeysAndProxiesStayOut(t *testing.T) {
 	c, _ := setup(t, nil)
 	drop := map[string]string{
-		"HTTPS_PROXY": "http://other", "all_proxy": "x", "T_RD": "FAKE-RD-KEY", "T_URL": "http://s/realdebrid=FAKE-RD-KEY/x",
+		"HTTPS_PROXY": "http://other", "all_proxy": "x", "T_KEY": "FAKE-TMDB", "T_URL": "http://s/realdebrid=FAKE-TMDB/x",
 		"T_TUNNEL": "socks5://10.9.8.7:1080", "T_PASS": "FAKE-PASS", "T_SFTP": "FAKE-SFTP", "AWS_ACCESS_KEY_ID": "FAKE-ACCESS", "T_S3": "x FAKE-SECRET", "T_TMDB": "FAKE-TMDB",
 		"T_ADDON": "FAKE-ADDON-KEY", "T_CONFIG": "x ZmFrZS1jb25maWctZm9yLXRlc3Rz",
 	}
@@ -79,8 +79,8 @@ func TestKeysAndProxiesStayOut(t *testing.T) {
 	if seen["T_KEEP"] != "me" || seen["PATH"] == "" || seen["IRIS_ERROR"] != "" || seen["IRIS_EVENT"] != "failed" {
 		t.Error("ordinary variables or details are wrong")
 	}
-	out, err := Run(c, `printf '%s ' "$IRIS_ERROR"; cat`, Details{Error: "bad url http://s/realdebrid=FAKE-RD-KEY/"})
-	if err != nil || strings.Contains(out, "FAKE-RD-KEY") || strings.Count(out, "realdebrid=***") != 2 {
+	out, err := Run(c, `printf '%s ' "$IRIS_ERROR"; cat`, Details{Error: "bad url http://s/realdebrid=FAKE-TMDB/"})
+	if err != nil || strings.Contains(out, "FAKE-TMDB") || strings.Count(out, "realdebrid=***") != 2 {
 		t.Errorf("%q %v", out, err)
 	}
 }
@@ -115,7 +115,7 @@ func TestFailuresWarnAndCarryOn(t *testing.T) {
 	add := "echo $IRIS_EVENT >> " + log
 	setup(t, map[string][]string{
 		"started":  {"sleep 0.2; " + add},
-		"finished": {"printf 'one\ntwo FAKE-RD-KEY\n' >&2; exit 3", "sleep 9", add},
+		"finished": {"printf 'one\ntwo FAKE-TMDB\n' >&2; exit 3", "sleep 9", add},
 	})
 	var mu sync.Mutex
 	var warned []string
@@ -133,7 +133,7 @@ func TestFailuresWarnAndCarryOn(t *testing.T) {
 		t.Errorf("ran %q", b)
 	}
 	all := strings.Join(warned, "\n")
-	if len(warned) != 2 || strings.Count(all, "\n") != 1 || !strings.Contains(warned[0], "exit status 3, two ***") || !strings.Contains(warned[1], "longer than 1s") || strings.Contains(all, "FAKE-RD-KEY") {
+	if len(warned) != 2 || strings.Count(all, "\n") != 1 || !strings.Contains(warned[0], "exit status 3, two ***") || !strings.Contains(warned[1], "longer than 1s") || strings.Contains(all, "FAKE-TMDB") {
 		t.Fatalf("%q", warned)
 	}
 	if r.Warning() != warned[1] {

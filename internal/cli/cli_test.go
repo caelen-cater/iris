@@ -54,15 +54,6 @@ func newEnv(t *testing.T) env {
 				w.WriteHeader(401)
 			}
 			w.Write([]byte(`{}`))
-		case "/rd/user":
-			switch r.Header.Get("Authorization") {
-			case "Bearer SECRETKEY":
-				w.Write([]byte(`{"type":"premium","premium":8640000}`))
-			case "Bearer ENDED":
-				w.Write([]byte(`{"type":"free","premium":0}`))
-			default:
-				w.WriteHeader(401)
-			}
 		case "/repos/caelen-cater/iris/releases/latest":
 			fmt.Fprintf(w, `{"tag_name":"v2.1.0","assets":[{"name":"iris-%s-%s","size":%d,"browser_download_url":"%[4]s/new"},{"name":"checksums.txt","browser_download_url":"%[4]s/sums"}]}`, runtime.GOOS, runtime.GOARCH, len(program), s.URL)
 		case "/sums":
@@ -92,7 +83,7 @@ func (e env) typed(in string, args ...string) (int, string, string) {
 	}, newDoctor: func(c config.Config) (*doctor.Doctor, error) {
 		d, err := doctor.New(c)
 		if err == nil {
-			d.TMDB, d.RD = e.url+"/3", e.url+"/rd"
+			d.TMDB = e.url + "/3"
 		}
 		return d, err
 	}, newRunner: func(c config.Config, on func(job.Event)) (*job.Runner, error) {
@@ -109,7 +100,7 @@ func (e env) typed(in string, args ...string) (int, string, string) {
 }
 
 func (e env) configure() {
-	for k, v := range map[string]string{"search_key": "tok", "rd_key": "SECRETKEY", "services": e.url + "/realdebrid=SECRETKEY/manifest.json", "download_dir": e.dir} {
+	for k, v := range map[string]string{"search_key": "tok", "services": e.url + "/realdebrid=SECRETKEY/manifest.json", "download_dir": e.dir} {
 		if code, _, err := e.run("config", "set", k, v); code != 0 {
 			e.t.Fatalf("%s: %s", k, err)
 		}
@@ -128,7 +119,7 @@ func TestExitCodes(t *testing.T) {
 	}{
 		{0, "get movie 1"}, {0, "get movie 1"}, {1, "get movie 2"}, {1, "get movie 9"},
 		{2, "get movie x"}, {2, "get book 1"}, {2, "get movie 1 -s 1"}, {2, "get tv 1 -e 1"},
-		{2, "get movie 1 -q great"}, {2, "get movie"}, {2, "nonsense"}, {2, "get movie 1 --rd-key x"},
+		{2, "get movie 1 -q great"}, {2, "get movie"}, {2, "nonsense"}, {2, "get movie 1 --token x"},
 		{2, "config set nope x"}, {2, "config set parallel 0"}, {1, "queue remove 7"}, {0, "search film"},
 	} {
 		if code, out, err := e.run(strings.Fields(c.args)...); code != c.want {
@@ -259,17 +250,17 @@ func TestSetup(t *testing.T) {
 	t.Setenv("HOME", t.TempDir())
 	t.Setenv("XDG_CONFIG_HOME", "")
 	// Get the token wrong once and give a bad URL
-	in := strings.Join([]string{"wrong", "n", "tok", "nonsense", e.url, e.dir, "SECRETKEY", "klingon", "en, ja", "", "y"}, "\n") + "\n"
+	in := strings.Join([]string{"wrong", "n", "tok", "nonsense", e.url, e.dir, "klingon", "en, ja", "", "y"}, "\n") + "\n"
 	code, out, errOut := e.typed(in, "setup")
 	c, err := config.Load()
-	if code != 0 || err != nil || c.SearchKey != "tok" || c.RDKey != "SECRETKEY" || len(c.Services) != 1 || c.Services[0] != e.url || c.DownloadDir != e.dir || c.Audio != "en, ja" {
+	if code != 0 || err != nil || c.SearchKey != "tok" || len(c.Services) != 1 || c.Services[0] != e.url || c.DownloadDir != e.dir || c.Audio != "en, ja" {
 		t.Errorf("%d %+v %v\n%s%s", code, c, err, out, errOut)
 	}
-	if !strings.Contains(out, "TMDB rejected") || strings.Contains(out, "SECRETKEY") {
+	if !strings.Contains(out, "TMDB rejected") {
 		t.Error(out)
 	}
 	// Enter keeps everything
-	if code, out, _ := e.typed("\n\n\n\n\n\n\n", "setup"); code != 0 {
+	if code, out, _ := e.typed("\n\n\n\n\n\n", "setup"); code != 0 {
 		t.Error(out)
 	}
 	if again, _ := config.Load(); !reflect.DeepEqual(again, c) {
@@ -289,14 +280,12 @@ func TestDoctor(t *testing.T) {
 	}
 	e.configure()
 	code, out, _ := e.run("doctor")
-	if code != 0 || !strings.Contains(out, "Subscription runs until") || strings.Contains(out, "SECRETKEY") {
+	if code != 0 || !strings.Contains(out, "Token works") || strings.Contains(out, "SECRETKEY") {
 		t.Errorf("%d\n%s", code, out)
 	}
-	for k, want := range map[string]string{"ENDED": "Subscription has ended", "bad": "Key rejected"} {
-		e.run("config", "set", "rd_key", k)
-		if code, out, _ := e.run("doctor"); code != 1 || !strings.Contains(out, want) {
-			t.Errorf("%s: %d\n%s", k, code, out)
-		}
+	e.run("config", "set", "search_key", "bad")
+	if code, out, _ := e.run("doctor"); code != 1 || !strings.Contains(out, "TMDB rejected search_key") {
+		t.Errorf("%d\n%s", code, out)
 	}
 	_, out, _ = e.run("doctor", "--json")
 	for l := range strings.Lines(out) {
@@ -460,10 +449,8 @@ func TestServices(t *testing.T) {
 	if code, _, _ := e.run("services", "remove", "1"); code != 0 {
 		t.Error("not removed")
 	}
-	// Real-Debrid isn't needed
-	e.run("config", "set", "rd_key", "")
-	if code, out, _ := e.run("doctor"); code != 0 || strings.Contains(out, "real-debrid") {
-		t.Errorf("%d %s", code, out)
+	if code, _, err := e.run("config", "set", "rd_key", "x"); code != 2 || !strings.Contains(err, "in its URL") {
+		t.Errorf("%d %s", code, err)
 	}
 	if code, _, err := e.run("get", "movie", "1"); code != 0 {
 		t.Error(err)
@@ -625,7 +612,7 @@ func TestSearchServer(t *testing.T) {
 		t.Error(out)
 	}
 	// No TMDB token asked for
-	in := strings.Join([]string{e.url, e.dir, "", "", "", "n"}, "\n") + "\n"
+	in := strings.Join([]string{e.url, e.dir, "", "", "n"}, "\n") + "\n"
 	if code, out, errOut := e.typed(in, "setup"); code != 0 || !strings.Contains(out, "127.0.0.1 works") || strings.Contains(out, "TMDB read token") {
 		t.Errorf("%d\n%s%s", code, out, errOut)
 	}

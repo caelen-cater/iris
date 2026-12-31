@@ -3,7 +3,6 @@ package job
 import (
 	"bytes"
 	"encoding/binary"
-	"encoding/json"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -11,7 +10,6 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
-	"sync/atomic"
 	"testing"
 	"time"
 
@@ -90,50 +88,4 @@ func TestTorrentNeedsNoProxy(t *testing.T) {
 			t.Error(err)
 		}
 	}
-}
-
-func TestTorrentThroughRealDebrid(t *testing.T) {
-	r, one, two, _ := pack(t)
-	var added atomic.Int32
-	picked := map[string]string{}
-	var rd *httptest.Server
-	rd = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, q *http.Request) {
-		q.ParseForm()
-		id := filepath.Base(q.URL.Path)
-		switch p := q.URL.Path; {
-		case p == "/torrents":
-			w.Write([]byte(`[]`))
-		case p == "/torrents/addMagnet":
-			fmt.Fprintf(w, `{"id":"%d"}`, added.Add(1))
-		case strings.HasPrefix(p, "/torrents/info/"):
-			status, links := "waiting_files_selection", "[]"
-			on := map[string]int{picked[id]: 1}
-			if picked[id] != "" {
-				status, links = "downloaded", `["`+picked[id]+`"]`
-			}
-			fmt.Fprintf(w, `{"id":"%s","status":"%s","links":%s,"files":[{"id":1,"path":"/Show.S01E01.mp4","bytes":9,"selected":%d},{"id":2,"path":"/Show.S01E02.mp4","bytes":9,"selected":%d}]}`, id, status, links, on["1"], on["2"])
-		case strings.HasPrefix(p, "/torrents/selectFiles/"):
-			picked[id] = q.Form.Get("files")
-			w.WriteHeader(204)
-		case p == "/unrestrict/link":
-			json.NewEncoder(w).Encode(map[string]string{"download": rd.URL + "/file/" + q.Form.Get("link")})
-		case p == "/file/1":
-			w.Write(one)
-		case p == "/file/2":
-			w.Write(two)
-		}
-	}))
-	defer rd.Close()
-	r.Cfg.RDKey, r.Cfg.Parallel = "KEY", 1
-	r.Slots = NewSlots(1)
-	r.Debrid.Base, r.Debrid.Key, r.Debrid.Gap = rd.URL, "KEY", time.Millisecond
-	// Never fall back to torrenting it here
-	r.Get.Swarm = nil
-	if err := r.Run(t.Context(), Request{Kind: tmdb.TV, ID: 1, DryRun: true}); err != nil || added.Load() != 0 {
-		t.Errorf("a dry run added %d, %v", added.Load(), err)
-	}
-	if err := r.Run(t.Context(), Request{Kind: tmdb.TV, ID: 1}); err != nil {
-		t.Fatal(err)
-	}
-	saved(t, r, one, two)
 }

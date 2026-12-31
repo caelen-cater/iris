@@ -15,7 +15,7 @@ func TestSaveLoad(t *testing.T) {
 	if err != nil || len(c.Missing()) != 2 {
 		t.Fatalf("no file yet: %v, missing %v", err, c.Missing())
 	}
-	c.SearchKey, c.RDKey, c.Services = "a", "b", []string{"http://media.local/key=SECRET/manifest.json", "stremio://two.local"}
+	c.SearchKey, c.Services = "a", []string{"http://media.local/key=SECRET/manifest.json", "stremio://two.local"}
 	c.DownloadDir = "/lib"
 	c.Mirrors = []Mirror{{Name: "nas", Type: SFTP, Host: "nas.local", Port: 22}, {Name: "b2", Type: S3, Bucket: "films"}}
 	if err := c.Save(); err != nil {
@@ -70,7 +70,7 @@ func TestProfiles(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	for _, s := range [][3]string{{"tv", "parallel", "2"}, {"tv", "rd_key", "x"}, {"tv", "quality", "great"}, {"t v", "quality", "4k"}} {
+	for _, s := range [][3]string{{"tv", "parallel", "2"}, {"tv", "search_key", "x"}, {"tv", "quality", "great"}, {"t v", "quality", "4k"}} {
 		if err := c.SetProfile(s[0], s[1], s[2]); err == nil {
 			t.Errorf("accepted %v", s)
 		}
@@ -249,6 +249,7 @@ func TestOldToken(t *testing.T) {
 		"tmdb_token = 'OLD'\nsearch_url = ''":                  "OLD",
 		"tmdb_token = 'OLD'\nsearch_key = 'NEW'":               "NEW",
 		"tmdb_token = 'OLD'\nsearch_url = 'https://x.example'": "",
+		"tmdb_token = 'OLD'\nrd_key = 'RD'":                    "OLD",
 	} {
 		os.WriteFile(p, []byte(in), 0o600)
 		c, err := Load()
@@ -258,7 +259,7 @@ func TestOldToken(t *testing.T) {
 		if err := c.Save(); err != nil {
 			t.Error(err)
 		}
-		if b, _ := os.ReadFile(p); strings.Contains(string(b), "tmdb_token") {
+		if b, _ := os.ReadFile(p); strings.Contains(string(b), "tmdb_token") || strings.Contains(string(b), "rd_key") {
 			t.Errorf("still there\n%s", b)
 		}
 		if again, err := Load(); err != nil || again.SearchKey != want {

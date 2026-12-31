@@ -38,7 +38,7 @@ func client(proxy string, answer time.Duration) (*http.Client, error) {
 	return &http.Client{Transport: traced{t}}, nil
 }
 
-// Remove URLs from errors, they contain the RD key
+// Remove URLs from errors, they can have keys in them
 func Scrub(err error) error {
 	var ue *url.Error
 	if errors.As(err, &ue) {

@@ -78,7 +78,7 @@ func newTest(t *testing.T) (*model, string) {
 	}
 	m.newDoctor = func(c config.Config) (*doctor.Doctor, error) {
 		d, err := doctor.New(c)
-		d.TMDB, d.RD = s.URL+"/3", s.URL+"/rd"
+		d.TMDB = s.URL + "/3"
 		return d, err
 	}
 	m.updates.Base = s.URL

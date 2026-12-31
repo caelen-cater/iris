@@ -29,15 +29,15 @@ type Config struct {
 	Services       []string                  `toml:"services"`
 	SearchURL      string                    `toml:"search_url"`
 	SearchKey      string                    `toml:"search_key"`
-	RDKey          string                    `toml:"rd_key"`
 	Proxy          string                    `toml:"proxy"`
 	HookTimeout    int                       `toml:"hook_timeout"`
 	Mirrors        []Mirror                  `toml:"mirrors,omitempty"`
 	Profiles       map[string]map[string]any `toml:"profiles,omitempty"`
 	Hooks          map[string][]string       `toml:"hooks,omitempty"`
-	// Only read, to turn them into a mirror and search_key
+	// Only read, to turn them into a mirror and search_key, or to drop them
 	Old      *Mirror `toml:"sftp,omitempty"`
 	OldToken string  `toml:"tmdb_token,omitempty"`
+	OldRD    string  `toml:"rd_key,omitempty"`
 }
 
 var HookEvents = []string{"added", "started", "ready", "finished", "failed", "paused", "resumed", "queue-finished"}
@@ -91,7 +91,7 @@ func Load() (Config, error) {
 	if c.SearchKey == "" && c.OnTMDB() {
 		c.SearchKey = c.OldToken
 	}
-	c.OldToken = ""
+	c.OldToken, c.OldRD = "", ""
 	for i, m := range c.Mirrors {
 		if m.Type == SFTP && m.Port == 0 {
 			c.Mirrors[i].Port = 22

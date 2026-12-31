@@ -114,12 +114,6 @@ func (a *app) setup() *cobra.Command {
 					return err
 				}
 			}
-			if err := a.askOptional(q, &cfg, "rd_key", "Real-Debrid API key to download torrents with, Enter for none"); err != nil && !errors.Is(err, io.EOF) {
-				return err
-			}
-			if d, err := a.newDoctor(cfg); err == nil && cfg.RDKey != "" {
-				a.result(d.Debrid(c.Context()))
-			}
 			for _, s := range [][2]string{
 				{"audio_languages", "Preferred audio languages, like en, ja. Enter for any"},
 				{"subtitle_languages", "Preferred subtitle languages. Enter for any"},

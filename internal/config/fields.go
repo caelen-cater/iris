@@ -28,7 +28,6 @@ var Fields = []Field{
 	{Key: "search_key", Help: "TMDB read token or API key, or the key for your own search server", Secret: true, ptr: func(c *Config) any { return &c.SearchKey }},
 	{Key: "search_url", Help: "Where searches go, TMDB or a server that works like it", ptr: func(c *Config) any { return &c.SearchURL }, check: checkSearch},
 	{Key: "services", Help: "Stremio add-on URLs to look for media on, tried in order", ptr: func(c *Config) any { return &c.Services }, check: checkServices},
-	{Key: "rd_key", Help: "Optional Real-Debrid API key, to have it download torrents for you", Secret: true, ptr: func(c *Config) any { return &c.RDKey }},
 	{Key: "download_dir", Help: "Where files are saved", Profile: true, ptr: func(c *Config) any { return &c.DownloadDir }, check: notEmpty},
 	{Key: "downloading_dir", Help: "Unfinished files, or empty for Downloading next to your library", Profile: true, ptr: func(c *Config) any { return &c.DownloadingDir }},
 	{Key: "quality", Help: "best for the highest there is, or only get one like 4k or 1080p", Profile: true, ptr: func(c *Config) any { return &c.Quality }, check: func(s string) error {
@@ -76,8 +75,11 @@ func FindField(key string) (Field, error) {
 			}
 		}
 	}
-	if key == "tmdb_token" {
+	switch key {
+	case "tmdb_token":
 		return Field{}, errors.New("tmdb_token is called search_key now")
+	case "rd_key":
+		return Field{}, errors.New("rd_key is gone, use an add-on that has your debrid key in its URL")
 	}
 	if strings.HasPrefix(key, "sftp.") {
 		return Field{}, errors.New("SFTP is a mirror now, set it up with: iris mirrors add <name>")

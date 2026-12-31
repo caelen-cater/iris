@@ -13,7 +13,6 @@ import (
 	"time"
 
 	"github.com/caelen-cater/iris/internal/config"
-	"github.com/caelen-cater/iris/internal/debrid"
 	"github.com/caelen-cater/iris/internal/format"
 	"github.com/caelen-cater/iris/internal/netx"
 	"github.com/caelen-cater/iris/internal/notice"
@@ -43,7 +42,6 @@ type Result struct {
 type Doctor struct {
 	Cfg  config.Config
 	TMDB string
-	RD   string
 	HTTP *http.Client
 }
 
@@ -53,7 +51,7 @@ func New(c config.Config) (*Doctor, error) {
 		return nil, err
 	}
 	h.Timeout = 20 * time.Second
-	return &Doctor{Cfg: c, TMDB: tmdb.New(c, h).Base, RD: debrid.DefaultBase, HTTP: h}, nil
+	return &Doctor{Cfg: c, TMDB: tmdb.New(c, h).Base, HTTP: h}, nil
 }
 
 // Run every check that applies
@@ -64,9 +62,6 @@ func (d *Doctor) Run(ctx context.Context, emit func(Result)) (failed int) {
 	}
 	for _, s := range d.Cfg.Services {
 		checks = append(checks, func(ctx context.Context) Result { return d.service(ctx, s) })
-	}
-	if d.Cfg.RDKey != "" {
-		checks = append(checks, d.Debrid)
 	}
 	checks = append(checks, d.Folder, d.Unfinished)
 	for _, m := range d.Cfg.Mirrors {
@@ -121,49 +116,6 @@ func (d *Doctor) Token(ctx context.Context) Result {
 	if err != nil {
 		return r.fail(err.Error(), fix)
 	}
-	return r
-}
-
-func (d *Doctor) Debrid(ctx context.Context) Result {
-	r := Result{Check: "real-debrid", State: OK}
-	const fix = "iris config set rd_key"
-	req, err := http.NewRequestWithContext(ctx, "GET", d.RD+"/user", nil)
-	if err != nil {
-		return r.fail(err.Error(), "")
-	}
-	req.Header.Set("Authorization", "Bearer "+d.Cfg.RDKey)
-	req.Header.Set("User-Agent", netx.UserAgent())
-	res, err := d.HTTP.Do(req)
-	if err != nil {
-		return r.fail(netx.Scrub(err).Error(), d.connection())
-	}
-	defer res.Body.Close()
-	switch res.StatusCode {
-	case http.StatusOK:
-	case http.StatusUnauthorized:
-		return r.fail("Key rejected", fix)
-	case http.StatusForbidden:
-		return r.fail("Account locked or not allowed", "Check your account on the Real-Debrid site")
-	default:
-		return r.fail("Real-Debrid returned "+res.Status, "Try again later")
-	}
-	var u struct {
-		Type    string `json:"type"`
-		Seconds int64  `json:"premium"`
-	}
-	if err := json.NewDecoder(res.Body).Decode(&u); err != nil {
-		return r.fail("Real-Debrid sent something unexpected", "Try again later")
-	}
-	const renew = "Renew it on the Real-Debrid site"
-	left := time.Duration(u.Seconds) * time.Second
-	if u.Type != "premium" || left <= 0 {
-		return r.fail("Subscription has ended", renew)
-	}
-	until := "Subscription runs until " + time.Now().Add(left).Format("2 January 2006")
-	if left < 7*24*time.Hour {
-		return r.warn(until, renew)
-	}
-	r.Detail = until
 	return r
 }
 
