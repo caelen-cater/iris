@@ -30,19 +30,11 @@ type Config struct {
 	RDKey          string                    `toml:"rd_key"`
 	Proxy          string                    `toml:"proxy"`
 	HookTimeout    int                       `toml:"hook_timeout"`
-	SFTP           SFTP                      `toml:"sftp"`
+	Mirrors        []Mirror                  `toml:"mirrors,omitempty"`
 	Profiles       map[string]map[string]any `toml:"profiles,omitempty"`
 	Hooks          map[string][]string       `toml:"hooks,omitempty"`
-}
-
-type SFTP struct {
-	Host     string `toml:"host"`
-	Port     int    `toml:"port"`
-	User     string `toml:"user"`
-	Password string `toml:"password"`
-	KeyFile  string `toml:"key_file"`
-	HostKey  string `toml:"host_key"`
-	Path     string `toml:"path"`
+	// Only read, to turn it into a mirror
+	Old *Mirror `toml:"sftp,omitempty"`
 }
 
 var HookEvents = []string{"added", "started", "ready", "finished", "failed", "paused", "resumed", "queue-finished"}
@@ -55,7 +47,6 @@ func Default() Config {
 		Parallel:    3,
 		Priority:    1,
 		HookTimeout: 30,
-		SFTP:        SFTP{Port: 22},
 	}
 }
 
@@ -90,7 +81,16 @@ func Load() (Config, error) {
 	if u := md.Undecoded(); len(u) > 0 {
 		return c, fmt.Errorf("%s: unknown setting %q", p, u[0].String())
 	}
-	for _, f := range Fields {
+	c.moveSFTP()
+	for i, m := range c.Mirrors {
+		if m.Type == SFTP && m.Port == 0 {
+			c.Mirrors[i].Port = 22
+		}
+	}
+	if err := c.checkMirrors(); err != nil {
+		return c, fmt.Errorf("%s: %w", p, err)
+	}
+	for _, f := range c.Fields() {
 		if err := f.Set(&c, f.Get(c)); err != nil {
 			return c, fmt.Errorf("%s: %s: %w", p, f.Key, err)
 		}
@@ -111,7 +111,6 @@ func Load() (Config, error) {
 func (c *Config) tidy() {
 	c.DownloadDir = expand(c.DownloadDir)
 	c.DownloadingDir = expand(c.DownloadingDir)
-	c.SFTP.KeyFile = expand(c.SFTP.KeyFile)
 }
 
 func (c Config) Save() error {

@@ -133,7 +133,7 @@ func (a *app) setup() *cobra.Command {
 					}
 				}
 			}
-			fmt.Fprintln(a.out, "All set. Run iris to search, or iris config for the proxy and SFTP")
+			fmt.Fprintln(a.out, "All set. Run iris to search, or iris config for the proxy, or iris mirrors to send files somewhere else")
 			return nil
 		},
 	}

@@ -58,13 +58,6 @@ var Fields = []Field{
 		return err
 	}},
 	{Key: "hook_timeout", Help: "Seconds a hook can run for", ptr: func(c *Config) any { return &c.HookTimeout }, check: between(1, 3600)},
-	{Key: "sftp.host", Help: "Send finished files here", ptr: func(c *Config) any { return &c.SFTP.Host }},
-	{Key: "sftp.port", Help: "Usually 22", ptr: func(c *Config) any { return &c.SFTP.Port }, check: between(1, 65535)},
-	{Key: "sftp.user", Help: "SFTP user", ptr: func(c *Config) any { return &c.SFTP.User }},
-	{Key: "sftp.password", Help: "Leave empty to use a key", Secret: true, ptr: func(c *Config) any { return &c.SFTP.Password }},
-	{Key: "sftp.key_file", Help: "Private key, or leave empty for your SSH agent", ptr: func(c *Config) any { return &c.SFTP.KeyFile }},
-	{Key: "sftp.host_key", Help: "Server fingerprint if it isn't in known_hosts", ptr: func(c *Config) any { return &c.SFTP.HostKey }},
-	{Key: "sftp.path", Help: "Folder on the server", ptr: func(c *Config) any { return &c.SFTP.Path }},
 }
 
 func FindField(key string) (Field, error) {
@@ -72,6 +65,17 @@ func FindField(key string) (Field, error) {
 		if f.Key == key {
 			return f, nil
 		}
+	}
+	if rest, ok := strings.CutPrefix(key, "mirrors."); ok {
+		name, sub, _ := strings.Cut(rest, ".")
+		for _, p := range parts {
+			if p.key == sub {
+				return p.field(name), nil
+			}
+		}
+	}
+	if strings.HasPrefix(key, "sftp.") {
+		return Field{}, errors.New("SFTP is a mirror now, set it up with: iris mirrors add <name>")
 	}
 	return Field{}, fmt.Errorf("there's no setting called %q", key)
 }
@@ -115,6 +119,8 @@ func (f Field) Set(c *Config, v string) error {
 		}
 	}
 	switch p := f.ptr(c).(type) {
+	case nil:
+		return errors.New("there's no mirror with that setting, see: iris mirrors")
 	case *int:
 		*p, _ = strconv.Atoi(v)
 	case *string:
@@ -128,10 +134,10 @@ func (f Field) Set(c *Config, v string) error {
 
 func (f Field) required() bool {
 	switch f.Key {
-	case "download_dir", "parallel", "priority", "hook_timeout", "sftp.port":
+	case "download_dir", "parallel", "priority", "hook_timeout":
 		return true
 	}
-	return false
+	return strings.HasPrefix(f.Key, "mirrors.") && (strings.HasSuffix(f.Key, ".host") || strings.HasSuffix(f.Key, ".port"))
 }
 
 func ParseQuality(q string) (int, error) {

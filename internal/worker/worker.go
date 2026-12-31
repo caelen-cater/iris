@@ -28,6 +28,7 @@ type Active struct {
 	Note    string     `json:"note,omitempty"`
 	Info    string     `json:"info,omitempty"`
 	File    string     `json:"file,omitempty"`
+	Mirror  string     `json:"mirror,omitempty"`
 	Status  job.Status `json:"status"`
 	Done    int64      `json:"done"`
 	Total   int64      `json:"total"`
@@ -69,7 +70,7 @@ type board struct {
 func (b *board) event(item int, e job.Event) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	a := Active{Item: item, Label: e.Label, Quality: e.Quality, Note: e.Note, File: e.File, Status: e.Status, Done: e.Done, Total: e.Total}
+	a := Active{Item: item, Label: e.Label, Quality: e.Quality, Note: e.Note, File: e.File, Mirror: e.Mirror, Status: e.Status, Done: e.Done, Total: e.Total}
 	i := slices.IndexFunc(b.s.Active, func(x Active) bool { return x.Item == item && x.Label == e.Label })
 	if i >= 0 {
 		a.Info = b.s.Active[i].Info

@@ -32,6 +32,7 @@ type mark struct {
 	at   time.Time
 	done int64
 	kind job.Status
+	to   string
 }
 
 type line struct {
@@ -46,9 +47,11 @@ type line struct {
 	ETA     *int64    `json:"eta,omitempty"`
 	Size    *int64    `json:"size,omitempty"`
 	Path    string    `json:"path,omitempty"`
+	Mirror  string    `json:"mirror,omitempty"`
 	Reason  string    `json:"reason,omitempty"`
 	// Only in JSON, people get it in the reason
 	Available []string `json:"available,omitzero"`
+	Mirrors   []string `json:"mirrors,omitempty"`
 	Planned   *int     `json:"planned,omitempty"`
 	Saved     *int     `json:"saved,omitempty"`
 	Skipped   *int     `json:"skipped,omitempty"`
@@ -62,13 +65,13 @@ func newPrinter(out io.Writer, asJSON bool) *printer {
 
 func (p *printer) event(e job.Event) {
 	now := time.Now()
-	l := line{Time: now, Event: e.Status.String(), Item: e.Label, Quality: e.Quality, Available: e.Available}
+	l := line{Time: now, Event: e.Status.String(), Item: e.Label, Quality: e.Quality, Available: e.Available, Mirror: e.Mirror}
 	switch e.Status {
 	case job.Fetching, job.Uploading:
 		m, ok := p.marks[e.Label]
-		first := !ok || m.kind != e.Status
+		first := !ok || m.kind != e.Status || m.to != e.Mirror
 		if first {
-			m = mark{now, e.Done, e.Status}
+			m = mark{now, e.Done, e.Status, e.Mirror}
 		}
 		gap := now.Sub(m.at)
 		if !first && gap < p.every && e.Done != e.Total {
@@ -91,12 +94,12 @@ func (p *printer) event(e job.Event) {
 				l.ETA = &eta
 			}
 		}
-		p.marks[e.Label] = mark{now, e.Done, e.Status}
+		p.marks[e.Label] = mark{now, e.Done, e.Status, e.Mirror}
 	case job.Saved:
-		l.Path = e.Note
+		p.places(&l, e)
 		p.saved++
 	case job.Planned:
-		l.Path = e.Note
+		p.places(&l, e)
 		if e.Total >= 0 {
 			l.Size = &e.Total
 			p.bytes += e.Total
@@ -121,6 +124,14 @@ func (p *printer) event(e job.Event) {
 		delete(p.marks, e.Label)
 	}
 	p.write(l)
+}
+
+// Scripts get the first one as the path and a list if there are more
+func (p *printer) places(l *line, e job.Event) {
+	l.Path = e.Note
+	if p.json && len(e.Places) > 1 {
+		l.Path, l.Mirrors = e.Places[0], e.Places
+	}
 }
 
 func (p *printer) summary() {
@@ -173,6 +184,9 @@ func (p *printer) write(l line) {
 	}
 	if l.Size != nil {
 		add("size", format.Size(*l.Size))
+	}
+	if l.Mirror != "" {
+		add("mirror", l.Mirror)
 	}
 	if l.Path != "" {
 		add("path", l.Path)

@@ -68,8 +68,8 @@ func (d *Doctor) Run(ctx context.Context, emit func(Result)) (failed int) {
 		checks = append(checks, d.Debrid)
 	}
 	checks = append(checks, d.Folder, d.Unfinished)
-	if d.Cfg.SFTP.Host != "" {
-		checks = append(checks, d.SFTP)
+	for _, m := range d.Cfg.Mirrors {
+		checks = append(checks, func(ctx context.Context) Result { return d.Mirror(ctx, m) })
 	}
 	checks = append(checks, d.Worker, d.Queue, d.Notices)
 	for _, c := range checks {
@@ -266,19 +266,22 @@ func (d *Doctor) Unfinished(context.Context) Result {
 	return r
 }
 
-func (d *Doctor) SFTP(context.Context) Result {
-	r := Result{Check: "sftp", State: OK, Detail: d.Cfg.SFTP.Host + " works"}
-	c, err := remote.Dial(d.Cfg.SFTP)
+func (d *Doctor) Mirror(ctx context.Context, m config.Mirror) Result {
+	r := Result{Check: "mirror", State: OK, Detail: m.Name + " works"}
+	const fix = "Check its settings with: iris config"
+	p, err := remote.Open(m)
 	var u remote.UnknownHost
 	if errors.As(err, &u) {
-		return r.fail("Server isn't trusted yet", "If this is its key: iris config set sftp.host_key "+u.Fingerprint)
+		return r.fail(m.Name+" isn't trusted yet", "If this is its key: iris config set mirrors."+m.Name+".host_key "+u.Fingerprint)
 	}
 	if err != nil {
-		return r.fail(err.Error(), "Check the sftp settings with: iris config")
+		return r.fail(m.Name+": "+err.Error(), fix)
 	}
-	defer c.Close()
-	if err := c.Test(); err != nil {
-		return r.fail(err.Error(), "iris config set sftp.path")
+	defer p.Close()
+	ctx, stop := context.WithTimeout(ctx, 30*time.Second)
+	defer stop()
+	if err := p.Test(ctx); err != nil {
+		return r.fail(m.Name+": "+err.Error(), fix)
 	}
 	return r
 }

@@ -533,12 +533,15 @@ func (m *model) rows() []row {
 			{title: "Back", act: func() tea.Cmd { return m.open(queued) }},
 		}...)
 	case settings:
-		for _, f := range config.Fields {
+		for _, f := range m.cfg.Fields() {
 			v := f.Show(m.cfg)
 			if v == "" {
 				v = "Not set"
 			}
 			out = append(out, row{title: f.Key, detail: v, act: func() tea.Cmd { m.edit(f, func() tea.Cmd { return nil }); return nil }})
+		}
+		if len(m.cfg.Mirrors) == 0 {
+			out = append(out, row{title: "mirrors", detail: "Send finished files somewhere else with: iris mirrors add <name>"})
 		}
 	case health:
 		for _, r := range m.results {
@@ -786,7 +789,7 @@ func (m *model) fillGaps() tea.Cmd {
 	}
 	m.busy = "Looking through your shows"
 	return func() tea.Msg {
-		ids, err := r.Shows()
+		ids, err := r.Shows(m.ctx)
 		if err != nil {
 			return doneMsg{err: err}
 		}

@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"io/fs"
 	"os"
-	"path"
 	"path/filepath"
 	"slices"
 	"strconv"
@@ -23,7 +22,6 @@ import (
 	"github.com/caelen-cater/iris/internal/library"
 	"github.com/caelen-cater/iris/internal/netx"
 	"github.com/caelen-cater/iris/internal/notice"
-	"github.com/caelen-cater/iris/internal/remote"
 	"github.com/caelen-cater/iris/internal/source"
 	"github.com/caelen-cater/iris/internal/throttle"
 	"github.com/caelen-cater/iris/internal/tmdb"
@@ -84,6 +82,8 @@ type Event struct {
 	Note        string // Path once saved, otherwise a reason
 	File        string // Where it is while downloading
 	Done, Total int64
+	Mirror      string   // The one it's being sent to
+	Places      []string // Everywhere it ends up
 	// Qualities listed for it, nil if that doesn't matter
 	Available []string
 }
@@ -214,7 +214,7 @@ func (r *Runner) run(ctx context.Context, q Request, media *tmdb.Media) error {
 	}
 	var s store
 	if q.Output == "" {
-		if s, err = r.open(); err != nil {
+		if s, err = r.open(ctx, todo[0].label); err != nil {
 			return err
 		}
 		defer s.close()
@@ -305,7 +305,7 @@ func (r *Runner) run(ctx context.Context, q Request, media *tmdb.Media) error {
 			r.pool(ctx, later, func(i int) { try(i, false) })
 		}
 	}
-	if s.conn != nil {
+	if len(s.mirrors) > 0 {
 		r.tidy(todo)
 	}
 	if ctx.Err() != nil {
@@ -428,31 +428,23 @@ func (r *Runner) targets(ctx context.Context, m tmdb.Media, q Request) ([]target
 	return out, nil
 }
 
-// Files already saved here and on the server
+// Files already saved here and on each mirror
 type store struct {
-	local, far library.Index
-	conn       *remote.Conn
+	local   library.Index
+	mirrors []*mirror
 }
 
 func (s store) close() {
-	if s.conn != nil {
-		s.conn.Close()
+	for _, m := range s.mirrors {
+		m.close()
 	}
 }
 
-func (r *Runner) open() (s store, err error) {
+func (r *Runner) open(ctx context.Context, label string) (s store, err error) {
 	if s.local, err = library.Scan(r.Cfg.DownloadDir); err != nil && !errors.Is(err, fs.ErrNotExist) {
 		return s, err
 	}
-	if r.Cfg.SFTP.Host == "" {
-		return s, nil
-	}
-	if s.conn, err = remote.Dial(r.Cfg.SFTP); err != nil {
-		return s, err
-	}
-	if s.far, err = s.conn.Scan(); err != nil {
-		s.close()
-	}
+	s.mirrors, err = r.mirrors(ctx, label)
 	return s, err
 }
 
@@ -464,13 +456,9 @@ func find(ix library.Index, m tmdb.Media, t target) (library.Entry, bool) {
 }
 
 func (r *Runner) one(ctx context.Context, s store, m tmdb.Media, t target, want source.Prefs, first bool) (fetched bool, err error) {
-	if _, ok := find(s.far, m, t); ok {
-		r.On(Event{Status: Skipped, Label: t.label, Note: "already on the server"})
-		return false, nil
-	}
-	have, ok := find(s.local, m, t)
-	if ok && s.conn == nil {
-		r.On(Event{Status: Skipped, Label: t.label, Note: "already have it"})
+	have := s.look(m, t)
+	if where := have.done(); where != "" {
+		r.On(Event{Status: Skipped, Label: t.label, Note: where})
 		return false, nil
 	}
 	if err := r.Slots.take(ctx, first); err != nil {
@@ -478,43 +466,23 @@ func (r *Runner) one(ctx context.Context, s store, m tmdb.Media, t target, want 
 	}
 	defer r.Slots.give()
 
-	file := have.Path // Reuse file from a failed upload
-	if ok {
+	file := have.local.Path // Reuse file from a failed upload
+	if have.here {
 		t.life.reuse()
 		t.life.complete(file)
 	} else if file, err = r.fetch(ctx, m, t, want); err != nil {
 		return false, err
 	}
-	if s.conn == nil {
-		t.life.finished(file)
-		r.On(Event{Status: Saved, Label: t.label, Note: file})
-		return true, nil
+	to, err := r.places(s, file)
+	if err == nil && len(s.mirrors) > 0 {
+		err = r.send(ctx, s, have, t.label, file)
 	}
-	rel, dest, err := r.dest(file)
 	if err != nil {
 		return false, err
 	}
-	err = s.conn.Put(ctx, file, rel, func(d, n int64) {
-		r.On(Event{Status: Uploading, Label: t.label, Done: d, Total: n})
-	})
-	if err != nil {
-		return false, err
-	}
-	if err := os.Remove(file); err != nil {
-		return false, err
-	}
-	t.life.finished(dest)
-	r.On(Event{Status: Saved, Label: t.label, Note: dest})
+	t.life.finished(to[0])
+	r.On(ended(Saved, t.label, to))
 	return true, nil
-}
-
-// Work out where a file ends up, on the server if there is one
-func (r *Runner) dest(local string) (rel, full string, err error) {
-	if r.Cfg.SFTP.Host == "" {
-		return "", local, nil
-	}
-	rel, err = filepath.Rel(r.Cfg.DownloadDir, local)
-	return rel, r.Cfg.SFTP.Host + ":" + path.Join(r.Cfg.SFTP.Path, filepath.ToSlash(rel)), err
 }
 
 // Download to the folder for unfinished files, then move it into place
@@ -634,19 +602,19 @@ func (r *Runner) plan(ctx context.Context, s store, m tmdb.Media, todo []target,
 }
 
 func (r *Runner) look(ctx context.Context, s store, m tmdb.Media, t target, want source.Prefs) (Event, error) {
-	if _, ok := find(s.far, m, t); ok {
-		return Event{Status: Skipped, Label: t.label, Note: "already on the server"}, nil
+	have := s.look(m, t)
+	if where := have.done(); where != "" {
+		return Event{Status: Skipped, Label: t.label, Note: where}, nil
 	}
-	if have, ok := find(s.local, m, t); ok {
-		if s.conn == nil {
-			return Event{Status: Skipped, Label: t.label, Note: "already have it"}, nil
-		}
-		st, err := os.Stat(have.Path)
+	if have.here {
+		st, err := os.Stat(have.local.Path)
 		if err != nil {
 			return Event{}, err
 		}
-		_, to, err := r.dest(have.Path)
-		return Event{Status: Planned, Label: t.label, Note: to, Total: st.Size()}, err
+		to, err := r.places(s, have.local.Path)
+		e := ended(Planned, t.label, to)
+		e.Total = st.Size()
+		return e, err
 	}
 	var e Event
 	err := r.streams(ctx, m, t, want, "", func(st source.Stream, runtime time.Duration) error {
@@ -667,13 +635,14 @@ func (r *Runner) look(ctx context.Context, s store, m tmdb.Media, t target, want
 				return err
 			}
 		}
-		to := t.out
-		if to == "" {
-			if _, to, err = r.dest(t.base + in.Ext); err != nil {
+		to := []string{t.out}
+		if t.out == "" {
+			if to, err = r.places(s, t.base+in.Ext); err != nil {
 				return err
 			}
 		}
-		e = Event{Status: Planned, Label: t.label, Note: to, Total: in.Size}
+		e = ended(Planned, t.label, to)
+		e.Total = in.Size
 		if h := st.Height(); h > 0 {
 			e.Quality = fmt.Sprintf("%dp", h)
 		}
@@ -747,14 +716,18 @@ func lock(k tmdb.Kind, id int) (func(), error) {
 	return func() { l.Unlock() }, nil
 }
 
-func (r *Runner) Shows() ([]int, error) {
-	s, err := r.open()
+func (r *Runner) Shows(ctx context.Context) ([]int, error) {
+	s, err := r.open(ctx, "")
 	if err != nil {
 		return nil, err
 	}
 	defer s.close()
 	var ids []int
-	for _, e := range append(s.local, s.far...) {
+	all := s.local
+	for _, x := range s.mirrors {
+		all = append(all, x.has...)
+	}
+	for _, e := range all {
 		if id, err := strconv.Atoi(e.ID); err == nil && !e.Movie && !slices.Contains(ids, id) {
 			ids = append(ids, id)
 		}

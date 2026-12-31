@@ -201,7 +201,7 @@ func environ(c config.Config, d Details) []string {
 }
 
 func secrets(c config.Config) (out []string) {
-	for _, f := range config.Fields {
+	for _, f := range c.Fields() {
 		if f.Secret {
 			out = append(out, f.Get(c))
 		}

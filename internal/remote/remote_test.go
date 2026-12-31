@@ -18,7 +18,7 @@ import (
 	"github.com/caelen-cater/iris/internal/tmdb"
 )
 
-func server(t *testing.T) (config.SFTP, string) {
+func server(t *testing.T) (config.Mirror, string) {
 	t.Helper()
 	t.Setenv("HOME", t.TempDir())
 	_, priv, _ := ed25519.GenerateKey(nil)
@@ -47,7 +47,7 @@ func server(t *testing.T) (config.SFTP, string) {
 			go serve(c, sc)
 		}
 	}()
-	return config.SFTP{Host: "127.0.0.1", Port: l.Addr().(*net.TCPAddr).Port, User: "u", Password: "pw",
+	return config.Mirror{Host: "127.0.0.1", Port: l.Addr().(*net.TCPAddr).Port, User: "u", Password: "pw",
 		Path: filepath.Join(t.TempDir(), "media")}, ssh.FingerprintSHA256(key.PublicKey())
 }
 
@@ -102,7 +102,7 @@ func TestPutAndScan(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer conn.Close()
-	if ix, err := conn.Scan(); err != nil || len(ix) != 0 {
+	if ix, err := conn.Scan(t.Context()); err != nil || len(ix) != 0 {
 		t.Errorf("no folder yet: %v %v", ix, err)
 	}
 	local := filepath.Join(t.TempDir(), "x")
@@ -118,7 +118,7 @@ func TestPutAndScan(t *testing.T) {
 	if err != nil || st.Size() != 300_000 || last != 300_000 {
 		t.Errorf("upload: %v %v, progress %d", st, err, last)
 	}
-	ix, err := conn.Scan()
+	ix, err := conn.Scan(t.Context())
 	if _, ok := ix.Episode(tmdb.Media{Kind: tmdb.TV, ID: 1}, 1, 1); err != nil || !ok || len(ix) != 1 {
 		t.Errorf("scan: %v %v", ix, err)
 	}

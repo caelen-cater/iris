@@ -153,7 +153,7 @@ func (a *app) root(version string) *cobra.Command {
 	}
 	root.PersistentFlags().BoolVar(&a.json, "json", false, "one JSON object per line")
 	a.profileFlag(root)
-	root.AddCommand(a.setup(), a.doctor(), a.search(), a.get(), a.add(), a.queue(), a.missing(), a.check(), a.notices(), a.services(), a.profiles(), a.hookCommands(), a.config(), a.worker(), a.update(version))
+	root.AddCommand(a.setup(), a.doctor(), a.search(), a.get(), a.add(), a.queue(), a.missing(), a.check(), a.notices(), a.services(), a.mirrors(), a.profiles(), a.hookCommands(), a.config(), a.worker(), a.update(version))
 	return root
 }
 
@@ -553,7 +553,7 @@ func (a *app) missing() *cobra.Command {
 			return a.jobs(c.Context(), true, dry, func(r *job.Runner) error {
 				if len(ids) == 0 {
 					var err error
-					if ids, err = r.Shows(); err != nil {
+					if ids, err = r.Shows(c.Context()); err != nil {
 						return err
 					}
 				}
@@ -703,7 +703,7 @@ func (a *app) config() *cobra.Command {
 				return err
 			}
 			rows, obj := [][]string{}, map[string]string{}
-			for _, f := range config.Fields {
+			for _, f := range cfg.Fields() {
 				v := f.Show(cfg)
 				obj[f.Key] = v
 				if v == "" {

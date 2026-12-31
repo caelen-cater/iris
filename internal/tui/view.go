@@ -182,7 +182,7 @@ func (m *model) progress(a worker.Active) string {
 		}
 	}
 	if a.Status == job.Uploading {
-		text += "  uploading"
+		text += "  to " + a.Mirror
 	} else if a.Quality != "" {
 		text += "  " + a.Quality
 	}

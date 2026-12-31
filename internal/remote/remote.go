@@ -27,7 +27,7 @@ import (
 type UnknownHost struct{ Fingerprint string }
 
 func (e UnknownHost) Error() string {
-	return "SFTP server isn't trusted yet, if this is its key set sftp.host_key to " + e.Fingerprint
+	return "the server isn't trusted yet, if this is its key set host_key to " + e.Fingerprint
 }
 
 type Conn struct {
@@ -36,7 +36,7 @@ type Conn struct {
 	dir string
 }
 
-func Dial(c config.SFTP) (*Conn, error) {
+func Dial(c config.Mirror) (*Conn, error) {
 	addr := net.JoinHostPort(c.Host, strconv.Itoa(c.Port))
 	check, algos, err := hostKey(c, addr)
 	if err != nil {
@@ -57,12 +57,12 @@ func Dial(c config.SFTP) (*Conn, error) {
 		Timeout:           30 * time.Second,
 	})
 	if err != nil {
-		return nil, fmt.Errorf("SFTP: %w", err)
+		return nil, err
 	}
 	fc, err := sftp.NewClient(sc)
 	if err != nil {
 		sc.Close()
-		return nil, fmt.Errorf("SFTP: %w", err)
+		return nil, err
 	}
 	dir := c.Path
 	if dir == "" {
@@ -72,26 +72,41 @@ func Dial(c config.SFTP) (*Conn, error) {
 	return &Conn{ssh: sc, ftp: fc, dir: dir}, nil
 }
 
+// Alive checks a connection that may have been idle for hours
+func (c *Conn) Alive() bool {
+	ok := make(chan bool, 1)
+	go func() {
+		_, err := c.ftp.Getwd()
+		ok <- err == nil
+	}()
+	select {
+	case up := <-ok:
+		return up
+	case <-time.After(15 * time.Second):
+		return false
+	}
+}
+
 func (c *Conn) Close() {
 	c.ftp.Close()
 	c.ssh.Close()
 }
 
-func authMethods(c config.SFTP) ([]ssh.AuthMethod, func(), error) {
+func authMethods(c config.Mirror) ([]ssh.AuthMethod, func(), error) {
 	var m []ssh.AuthMethod
 	done := func() {}
-	if c.KeyFile != "" {
-		b, err := os.ReadFile(c.KeyFile)
+	if c.Key() != "" {
+		b, err := os.ReadFile(c.Key())
 		if err != nil {
 			return nil, done, err
 		}
 		k, err := ssh.ParsePrivateKey(b)
 		var locked *ssh.PassphraseMissingError
 		if errors.As(err, &locked) {
-			return nil, done, errors.New("sftp.key_file has a passphrase, add it to your SSH agent instead")
+			return nil, done, errors.New("key_file has a passphrase, add it to your SSH agent instead")
 		}
 		if err != nil {
-			return nil, done, fmt.Errorf("sftp.key_file: %w", err)
+			return nil, done, fmt.Errorf("key_file: %w", err)
 		}
 		m = append(m, ssh.PublicKeys(k))
 	}
@@ -112,11 +127,11 @@ func authMethods(c config.SFTP) ([]ssh.AuthMethod, func(), error) {
 	return m, done, nil
 }
 
-func hostKey(c config.SFTP, addr string) (ssh.HostKeyCallback, []string, error) {
+func hostKey(c config.Mirror, addr string) (ssh.HostKeyCallback, []string, error) {
 	if c.HostKey != "" {
 		return func(_ string, _ net.Addr, k ssh.PublicKey) error {
 			if got := ssh.FingerprintSHA256(k); got != c.HostKey {
-				return fmt.Errorf("server key is %s but sftp.host_key is %s", got, c.HostKey)
+				return fmt.Errorf("server key is %s but host_key is %s", got, c.HostKey)
 			}
 			return nil
 		}, nil, nil
@@ -177,7 +192,7 @@ func (c *Conn) Put(ctx context.Context, local, rel string, p func(done, total in
 		return ctx.Err()
 	}
 	if err != nil {
-		return fmt.Errorf("SFTP: %w", err)
+		return err
 	}
 	return nil
 }
@@ -239,7 +254,8 @@ func (c *counter) Read(b []byte) (int, error) {
 	return n, err
 }
 
-func (c *Conn) Scan() (library.Index, error) {
+func (c *Conn) Scan(ctx context.Context) (library.Index, error) {
+	defer context.AfterFunc(ctx, c.Close)()
 	var ix library.Index
 	w := c.ftp.Walk(c.dir)
 	for w.Step() {
@@ -247,7 +263,7 @@ func (c *Conn) Scan() (library.Index, error) {
 			if errors.Is(err, os.ErrNotExist) {
 				return nil, nil
 			}
-			return nil, fmt.Errorf("SFTP: %w", err)
+			return nil, err
 		}
 		if w.Stat().IsDir() {
 			continue
@@ -260,7 +276,7 @@ func (c *Conn) Scan() (library.Index, error) {
 }
 
 // Write and remove a small file to check permissions
-func (c *Conn) Test() error {
+func (c *Conn) Test(context.Context) error {
 	if err := c.ftp.MkdirAll(c.dir); err != nil {
 		return fmt.Errorf("can't create %s: %w", c.dir, err)
 	}

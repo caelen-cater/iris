@@ -17,7 +17,7 @@ func TestSaveLoad(t *testing.T) {
 	}
 	c.TMDBToken, c.RDKey, c.Services = "a", "b", []string{"http://media.local/key=SECRET/manifest.json", "stremio://two.local"}
 	c.DownloadDir = "/lib"
-	c.SFTP.Host = "nas"
+	c.Mirrors = []Mirror{{Name: "nas", Type: SFTP, Host: "nas.local", Port: 22}}
 	if err := c.Save(); err != nil {
 		t.Fatal(err)
 	}
@@ -129,5 +129,29 @@ func TestUnfinishedFolder(t *testing.T) {
 		if got != want || (err == nil) != (want != "") {
 			t.Errorf("%v: %q %v", in, got, err)
 		}
+	}
+}
+
+func TestOldSFTPSettings(t *testing.T) {
+	p := filepath.Join(t.TempDir(), "config.toml")
+	t.Setenv("IRIS_CONFIG", p)
+	os.WriteFile(p, []byte("[sftp]\nhost = ''\nport = 22\n"), 0o600)
+	if c, err := Load(); err != nil || len(c.Mirrors) != 0 {
+		t.Errorf("empty: %+v %v", c.Mirrors, err)
+	}
+	os.WriteFile(p, []byte("[sftp]\nhost = 'nas'\nport = 2222\nuser = 'me'\npassword = 'pw'\nkey_file = '~/k'\nhost_key = 'SHA256:x'\npath = '/media'\n"), 0o600)
+	want := []Mirror{{Name: "sftp", Type: SFTP, Host: "nas", Port: 2222, User: "me", Password: "pw", KeyFile: "~/k", HostKey: "SHA256:x", Path: "/media"}}
+	// Once from the old section, then from the saved mirror
+	for range 2 {
+		c, err := Load()
+		if err != nil || !reflect.DeepEqual(c.Mirrors, want) {
+			t.Fatalf("%+v %v", c.Mirrors, err)
+		}
+		if err := c.Save(); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if b, _ := os.ReadFile(p); strings.Contains(string(b), "[sftp]") {
+		t.Errorf("kept the old section\n%s", b)
 	}
 }

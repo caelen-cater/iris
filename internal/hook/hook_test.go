@@ -21,7 +21,8 @@ func setup(t *testing.T, hooks map[string][]string) (config.Config, string) {
 	dir := t.TempDir()
 	t.Setenv("IRIS_CONFIG", filepath.Join(dir, "config.toml"))
 	c := config.Default()
-	c.RDKey, c.TMDBToken, c.Proxy, c.SFTP.Password = "FAKE-RD-KEY", "FAKE-TMDB", "10.9.8.7:1080:bob:FAKE-PASS", "FAKE-SFTP"
+	c.RDKey, c.TMDBToken, c.Proxy = "FAKE-RD-KEY", "FAKE-TMDB", "10.9.8.7:1080:bob:FAKE-PASS"
+	c.Mirrors = []config.Mirror{{Name: "nas", Type: config.SFTP, Host: "nas", Password: "FAKE-SFTP"}}
 	c.Services = []string{"https://addon.example/debrid=FAKE-ADDON-KEY|quality=1080p/manifest.json", "https://two.example/ZmFrZS1jb25maWctZm9yLXRlc3Rz/manifest.json"}
 	c.Hooks, c.HookTimeout = hooks, 1
 	if err := c.Save(); err != nil {
