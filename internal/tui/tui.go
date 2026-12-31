@@ -85,6 +85,7 @@ type model struct {
 	note      string
 	bad       bool
 	busy      string
+	asked     string
 	found     []tmdb.Media
 	broken    []job.Damaged
 	results   []doctor.Result
@@ -110,8 +111,9 @@ type (
 	tickMsg   struct{}
 	workerMsg struct{ err error }
 	foundMsg  struct {
-		ms  []tmdb.Media
-		err error
+		asked string
+		ms    []tmdb.Media
+		err   error
 	}
 	brokenMsg struct {
 		ds  []job.Damaged
@@ -303,7 +305,7 @@ func (m *model) handle(msg tea.Msg) tea.Cmd {
 			m.fail(msg.err)
 			return nil
 		}
-		m.found = msg.ms
+		m.asked, m.found = msg.asked, msg.ms
 		return m.open(results)
 	case detailsMsg:
 		m.busy = ""
@@ -541,6 +543,9 @@ func (m *model) rows() []row {
 			if x.Kind == tmdb.TV {
 				kind = "Show"
 			}
+			if strconv.Itoa(x.ID) == m.asked {
+				kind += ", ID " + m.asked
+			}
 			out = append(out, row{title: x.Name(), detail: kind, act: func() tea.Cmd { return m.choose(x) }})
 		}
 	case queued:
@@ -759,7 +764,7 @@ func (m *model) search(q string) tea.Cmd {
 	m.busy = "Searching"
 	return func() tea.Msg {
 		ms, err := r.TMDB.Search(m.ctx, q)
-		return foundMsg{ms, err}
+		return foundMsg{q, ms, err}
 	}
 }
 

@@ -3,6 +3,7 @@ package tmdb
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"reflect"
@@ -114,5 +115,37 @@ func TestDetails(t *testing.T) {
 	}
 	if d, err = c.Details(t.Context(), Movie, 3); err != nil || d.Title != "Bare" || d.Poster != "" || d.Score != 0 {
 		t.Errorf("%+v %v", d, err)
+	}
+}
+
+func TestSearchByID(t *testing.T) {
+	s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/movie/1917", "/movie/5":
+			w.Write([]byte(`{"title":"By ID"}`))
+		case "/tv/1917":
+			w.Write([]byte(`{"name":"Show by ID"}`))
+		case "/tv/6":
+			w.WriteHeader(500)
+		case "/search/multi":
+			w.Write([]byte(`{"results":[{"id":530915,"media_type":"movie","title":"1917"},{"id":1917,"media_type":"tv","name":"Show by ID"}]}`))
+		default:
+			w.WriteHeader(404)
+		}
+	}))
+	defer s.Close()
+	c := Client{Base: s.URL, HTTP: s.Client()}
+	for q, want := range map[string]string{
+		"1917": "movie 1917, tv 1917, movie 530915", "5": "movie 5, movie 530915, tv 1917", "7": "movie 530915, tv 1917",
+		"0": "movie 530915, tv 1917", "007": "movie 530915, tv 1917", "99999999999999999999": "movie 530915, tv 1917", "6": "",
+	} {
+		ms, err := c.Search(t.Context(), q)
+		var got []string
+		for _, m := range ms {
+			got = append(got, fmt.Sprintf("%s %d", m.Kind, m.ID))
+		}
+		if strings.Join(got, ", ") != want || (err != nil) != (want == "") {
+			t.Errorf("%s: %q %v", q, got, err)
+		}
 	}
 }

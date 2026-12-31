@@ -571,3 +571,16 @@ func TestLongDetails(t *testing.T) {
 		t.Error(s)
 	}
 }
+
+func TestSearchByID(t *testing.T) {
+	m, url := newTest(t)
+	setUp(t, m, url)
+	press(m, " 2 ", "enter")
+	if s := m.render(); !strings.Contains(s, "Show, ID 2") || strings.Count(s, "Show, ID") != 1 {
+		t.Error(s)
+	}
+	press(m, "enter")
+	if m.at != details || m.sheet.ID != 2 || m.sheet.Kind != tmdb.TV {
+		t.Errorf("opened %+v", m.sheet)
+	}
+}

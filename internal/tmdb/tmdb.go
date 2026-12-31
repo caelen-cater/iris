@@ -9,8 +9,10 @@ import (
 	"net/http"
 	"net/url"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/caelen-cater/iris/internal/config"
@@ -137,7 +139,37 @@ func (c Client) Ping(ctx context.Context) error {
 	return c.get(ctx, "/configuration", nil, &r)
 }
 
+// Search by title, and by ID too if it's a number
 func (c Client) Search(ctx context.Context, query string) ([]Media, error) {
+	id, err := strconv.Atoi(query)
+	if err != nil || id < 1 || strconv.Itoa(id) != query {
+		return c.titles(ctx, query)
+	}
+	// Films and shows can share an ID, and 1917 could be a title
+	var found [3][]Media
+	var errs [3]error
+	var wg sync.WaitGroup
+	for i, kind := range []Kind{Movie, TV} {
+		wg.Go(func() {
+			m, err := c.Get(ctx, kind, id)
+			if err == nil {
+				found[i] = []Media{m}
+			} else if !errors.Is(err, ErrNotFound) {
+				errs[i] = err
+			}
+		})
+	}
+	wg.Go(func() { found[2], errs[2] = c.titles(ctx, query) })
+	wg.Wait()
+	for _, err := range errs {
+		if err != nil {
+			return nil, err
+		}
+	}
+	return append(slices.Concat(found[0], found[1]), slices.DeleteFunc(found[2], func(m Media) bool { return m.ID == id })...), nil
+}
+
+func (c Client) titles(ctx context.Context, query string) ([]Media, error) {
 	var r struct {
 		Results []struct {
 			ID    int    `json:"id"`

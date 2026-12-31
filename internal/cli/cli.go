@@ -266,7 +266,7 @@ func (p *pick) first(c *cobra.Command) (*int, error) {
 
 func (a *app) search() *cobra.Command {
 	return &cobra.Command{
-		Use: "search <title>", Short: "Find a TMDB ID", Args: cobra.MinimumNArgs(1),
+		Use: "search <title or id>", Short: "Find a film or show and its TMDB ID", Args: cobra.MinimumNArgs(1),
 		RunE: func(c *cobra.Command, args []string) error {
 			r, err := a.runner(nil)
 			if err != nil {
