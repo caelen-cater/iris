@@ -165,7 +165,7 @@ func (r *Runner) choose(ctx context.Context, name string, want source.Prefs, ss 
 		switch {
 		case errors.Is(err, source.ErrNone):
 			why = "it was removed"
-		case errors.As(err, &no) && no.Gone(), errors.Is(err, errWrong), errors.Is(err, errProxy),
+		case errors.As(err, &no) && no.Gone(), errors.Is(err, errWrong),
 			errors.Is(err, torrent.ErrNoVideo), errors.Is(err, torrent.ErrNoEpisode):
 		default:
 			maybe = true

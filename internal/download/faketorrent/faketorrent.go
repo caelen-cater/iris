@@ -2,16 +2,23 @@
 package faketorrent
 
 import (
+	"cmp"
 	"fmt"
 	"io"
 	"log/slog"
+	"net"
 	"net/http"
 	"net/http/httptest"
+	"net/netip"
 	"os"
 	"path/filepath"
+	"slices"
 	"sync"
 	"testing"
 
+	"github.com/anacrolix/dht/v2"
+	"github.com/anacrolix/dht/v2/krpc"
+	peer_store "github.com/anacrolix/dht/v2/peer-store"
 	alog "github.com/anacrolix/log"
 	bt "github.com/anacrolix/torrent"
 	"github.com/anacrolix/torrent/bencode"
@@ -21,9 +28,83 @@ import (
 type Server struct {
 	Hash    string
 	Tracker string
-	mu      sync.Mutex
-	agents  map[string]bool
-	client  *bt.Client
+	// What the tracker tells people to connect to, when it isn't Addr
+	Claim  string
+	mu     sync.Mutex
+	agents map[string]bool
+	client *bt.Client
+}
+
+// Addr is where it's being shared from
+func (s *Server) Addr() string { return fmt.Sprint("127.0.0.1:", s.client.LocalPort()) }
+
+func compact(addr string) []byte {
+	a := netip.MustParseAddrPort(addr)
+	b, _ := a.MarshalBinary()
+	// Ports go the other way round
+	return append(b[:4], b[5], b[4])
+}
+
+// UDP answers like a tracker, telling everyone to connect to this address
+func UDP(t *testing.T, claim string) (addr string) {
+	pc, err := net.ListenPacket("udp4", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { pc.Close() })
+	go func() {
+		b := make([]byte, 2048)
+		for {
+			n, from, err := pc.ReadFrom(b)
+			if err != nil {
+				return
+			}
+			if n < 16 {
+				continue
+			}
+			action, id := b[8:12], b[12:16]
+			switch action[3] {
+			case 0:
+				pc.WriteTo(slices.Concat(action, id, []byte("12345678")), from)
+			case 1:
+				pc.WriteTo(slices.Concat(action, id, []byte{0, 0, 0, 60, 0, 0, 0, 0, 0, 0, 0, 1}, compact(claim)), from)
+			}
+		}
+	}()
+	return pc.LocalAddr().String()
+}
+
+// DHT is a node that only knows who has this torrent
+func DHT(t *testing.T, hash, claim string) (addr string) {
+	pc, err := net.ListenPacket("udp4", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	c := dht.NewDefaultServerConfig()
+	c.Conn, c.NoSecurity, c.Logger = pc, true, alog.NewLogger("x").WithFilterLevel(alog.Disabled)
+	c.StartingNodes = func() ([]dht.Addr, error) { return nil, nil }
+	c.PeerStore = knows{peer_store.InfoHash(metainfo.NewHashFromHex(hash)), claim}
+	s, err := dht.NewServer(c)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(s.Close)
+	return pc.LocalAddr().String()
+}
+
+type knows struct {
+	hash  peer_store.InfoHash
+	claim string
+}
+
+func (k knows) AddPeer(peer_store.InfoHash, krpc.NodeAddr) {}
+
+func (k knows) GetPeers(h peer_store.InfoHash) []krpc.NodeAddr {
+	if h != k.hash {
+		return nil
+	}
+	a := netip.MustParseAddrPort(k.claim)
+	return []krpc.NodeAddr{{IP: a.Addr().AsSlice(), Port: int(a.Port())}}
 }
 
 // Agents lists who asked the tracker
@@ -88,8 +169,7 @@ func New(t *testing.T, files map[string][]byte) *Server {
 		s.mu.Lock()
 		s.agents[r.UserAgent()] = true
 		s.mu.Unlock()
-		p := s.client.LocalPort()
-		fmt.Fprintf(w, "d8:intervali60e5:peers6:%se", []byte{127, 0, 0, 1, byte(p >> 8), byte(p)})
+		fmt.Fprintf(w, "d8:intervali60e5:peers6:%se", compact(cmp.Or(s.Claim, s.Addr())))
 	}))
 	t.Cleanup(h.Close)
 	s.Tracker = h.URL + "/announce"

@@ -20,6 +20,7 @@ import (
 	"github.com/caelen-cater/iris/internal/config"
 	"github.com/caelen-cater/iris/internal/doctor"
 	"github.com/caelen-cater/iris/internal/job"
+	"github.com/caelen-cater/iris/internal/netx/fakeproxy"
 	"github.com/caelen-cater/iris/internal/queue"
 	"github.com/caelen-cater/iris/internal/remote/fakes3"
 	"github.com/caelen-cater/iris/internal/update"
@@ -269,6 +270,28 @@ func TestSetup(t *testing.T) {
 	if code, _, _ := e.typed("", "setup"); code != 2 {
 		t.Errorf("no input gave %d", code)
 	}
+}
+
+func TestDoctorProxy(t *testing.T) {
+	e := newEnv(t)
+	e.configure()
+	p := fakeproxy.New(t)
+	host := strings.TrimPrefix(e.url, "http://")
+	p.Routes[host], p.Routes["1.1.1.1:443"] = host, host
+	p.Names["one.one.one.one."] = "1.1.1.1"
+	check := func(proxy string, want int, text string) {
+		t.Helper()
+		e.run("config", "set", "proxy", proxy)
+		if code, out, _ := e.run("doctor"); code != want || !strings.Contains(out, text) || strings.Contains(out, "pw") {
+			t.Errorf("%d\n%s", code, out)
+		}
+	}
+	check(p.URL("socks5").String(), 0, "Works for everything")
+	check(p.URL("http").String(), 0, "doesn't do UDP")
+	p.NoUDP = true
+	check(p.URL("socks5").String(), 0, "doesn't do UDP")
+	check(strings.Replace(p.URL("socks5").String(), ":pw", ":no", 1), 1, "rejected its username or password")
+	check("127.0.0.1:9", 1, "can't reach your proxy")
 }
 
 func TestDoctor(t *testing.T) {

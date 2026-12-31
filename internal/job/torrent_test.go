@@ -79,13 +79,12 @@ func TestTorrentPack(t *testing.T) {
 	saved(t, r, one, two)
 }
 
-func TestTorrentNeedsNoProxy(t *testing.T) {
+func TestTorrentKeepsToProxy(t *testing.T) {
 	r, _, _, _ := pack(t)
-	r.Cfg.Proxy = "127.0.0.1:9"
-	for _, dry := range []bool{true, false} {
-		err := r.Run(t.Context(), Request{Kind: tmdb.TV, ID: 1, DryRun: dry})
-		if err == nil || !strings.Contains(err.Error(), "can't go through your proxy") || !Final(err) {
-			t.Error(err)
-		}
+	c := r.Cfg
+	c.Proxy = "127.0.0.1:9"
+	through, err := New(c, nil)
+	if err != nil || through.Get.Proxy == nil || through.Get.Proxy.Host != c.Proxy {
+		t.Fatalf("%+v %v", through, err)
 	}
 }

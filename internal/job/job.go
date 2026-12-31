@@ -33,7 +33,6 @@ var (
 	ErrBusy    = errors.New("already being downloaded")
 	ErrPaused  = errors.New("paused")
 	ErrPending = errors.New("your debrid service is still getting this one")
-	errProxy   = errors.New("torrents can't go through your proxy")
 	ErrAccount = errors.New("your debrid service refused your account, check your key and subscription")
 )
 
@@ -123,6 +122,12 @@ func New(c config.Config, on func(Event)) (*Runner, error) {
 	if err := throttle.Shared.Set(c.SpeedLimit, c.SpeedHours); err != nil {
 		return nil, err
 	}
+	get := download.New(h)
+	if c.Proxy != "" {
+		if get.Proxy, err = config.ParseProxy(c.Proxy); err != nil {
+			return nil, err
+		}
+	}
 	var mu sync.Mutex
 	search := tmdb.New(c, h)
 	search.Patience = 2 * time.Minute
@@ -130,7 +135,7 @@ func New(c config.Config, on func(Event)) (*Runner, error) {
 		Cfg:        c,
 		TMDB:       search,
 		Source:     source.Client{Services: c.Services, HTTP: h, Patience: 2 * time.Minute},
-		Get:        download.New(h),
+		Get:        get,
 		Slots:      NewSlots(c.Parallel),
 		PendingGap: 30 * time.Second,
 		PendingFor: 20 * time.Minute,
@@ -663,11 +668,8 @@ func (r *Runner) look(ctx context.Context, s store, m tmdb.Media, t target, want
 // Find the size and format without downloading or adding anything
 func (r *Runner) probe(ctx context.Context, st source.Stream, t target) (download.Info, error) {
 	tor, ok := st.Torrent()
-	switch {
-	case !ok:
+	if !ok {
 		return r.Get.Probe(ctx, st.URL)
-	case r.Cfg.Proxy != "":
-		return download.Info{Size: -1}, errProxy
 	}
 	return r.Get.Look(ctx, t.number(tor))
 }
@@ -685,10 +687,6 @@ func (r *Runner) from(ctx context.Context, st source.Stream, t target, base stri
 	tor, ok := st.Torrent()
 	if !ok {
 		return r.Get.Fetch(ctx, st.URL, base, o)
-	}
-	// It would show your real address to everyone in the torrent
-	if r.Cfg.Proxy != "" {
-		return "", errProxy
 	}
 	return r.Get.Torrent(ctx, t.number(tor), base, o)
 }

@@ -55,9 +55,19 @@ func (g Getter) join(ctx context.Context, t torrent.Torrent) (*swarm, error) {
 	if g.Swarm != nil {
 		g.Swarm(c)
 	}
+	var proxy *proxied
+	if g.Proxy != nil {
+		proxy = through(g.Proxy, c)
+	}
 	var err error
 	if s.Client, err = bt.NewClient(c); err != nil {
 		return nil, err
+	}
+	if proxy != nil {
+		if t.Trackers, err = proxy.start(ctx, s.Client, t.Trackers); err != nil {
+			s.Client.Close()
+			return nil, err
+		}
 	}
 	netx.Debugf("torrent %s, asking %d trackers", t.Hash, len(t.Trackers))
 	var tiers [][]string
@@ -78,6 +88,9 @@ func (g Getter) join(ctx context.Context, t torrent.Torrent) (*swarm, error) {
 		err = ctx.Err()
 	case <-time.After(g.Meet):
 		err = ErrNobody
+		if proxy != nil && !proxy.udp {
+			err = errFewer
+		}
 	}
 	if err == nil {
 		var fs []torrent.File

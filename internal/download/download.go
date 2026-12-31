@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"os"
 	"path"
 	"strings"
@@ -44,6 +45,8 @@ type Getter struct {
 	Limit    *throttle.Limiter
 	// How long to look for someone sharing a torrent, and to wait if they all go quiet
 	Meet, Quiet time.Duration
+	// Torrents connect through this, HTTP already has it
+	Proxy *url.URL
 	// Change how torrents connect, for tests
 	Swarm func(*bt.ClientConfig)
 }

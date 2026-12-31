@@ -56,7 +56,11 @@ func New(c config.Config) (*Doctor, error) {
 
 // Run every check that applies
 func (d *Doctor) Run(ctx context.Context, emit func(Result)) (failed int) {
-	checks := []func(context.Context) Result{d.File, d.Token}
+	checks := []func(context.Context) Result{d.File}
+	if d.Cfg.Proxy != "" {
+		checks = append(checks, d.Proxy)
+	}
+	checks = append(checks, d.Token)
 	if len(d.Cfg.Services) == 0 {
 		checks = append(checks, d.Service)
 	}
@@ -97,6 +101,27 @@ func (d *Doctor) File(context.Context) Result {
 		return r.warn("Other users on this computer can read your keys", "chmod 600 "+p)
 	}
 	r.Detail = p
+	return r
+}
+
+func (d *Doctor) Proxy(ctx context.Context) Result {
+	r := Result{Check: "proxy", State: OK, Detail: "Works for everything, torrents too"}
+	const fix = "iris config set proxy"
+	u, err := config.ParseProxy(d.Cfg.Proxy)
+	if err != nil {
+		return r.fail(err.Error(), fix)
+	}
+	ctx, cancel := context.WithTimeout(ctx, 20*time.Second)
+	defer cancel()
+	t := netx.Tunnel{URL: u}
+	c, err := t.Dial(ctx, "1.1.1.1:443")
+	if err != nil {
+		return r.fail(err.Error(), fix)
+	}
+	c.Close()
+	if err := t.UDP(ctx); err != nil {
+		return r.warn("It doesn't do UDP, so torrents find fewer people", "Use a socks5 proxy that does UDP")
+	}
 	return r
 }
 
