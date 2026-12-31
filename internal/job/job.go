@@ -25,6 +25,7 @@ import (
 	"github.com/caelen-cater/iris/internal/source"
 	"github.com/caelen-cater/iris/internal/throttle"
 	"github.com/caelen-cater/iris/internal/tmdb"
+	"github.com/caelen-cater/iris/internal/torrent"
 	"github.com/caelen-cater/iris/internal/video"
 )
 
@@ -32,6 +33,7 @@ var (
 	ErrBusy    = errors.New("already being downloaded")
 	ErrPaused  = errors.New("paused")
 	ErrPending = errors.New("your debrid service is still getting this one")
+	errProxy   = errors.New("torrents can't go through your proxy")
 	ErrAccount = errors.New("your debrid service refused your account, check your key and subscription")
 )
 
@@ -526,7 +528,7 @@ func (r *Runner) fetch(ctx context.Context, m tmdb.Media, t target, want source.
 }
 
 // Name a stream so it can be picked again to resume
-func streamName(st source.Stream) string { return strings.TrimSpace(st.Text()) }
+func streamName(st source.Stream) string { return strings.TrimSpace(st.Text() + "\n" + st.InfoHash) }
 
 // Ask the services and try what they have until one works
 func (r *Runner) streams(ctx context.Context, m tmdb.Media, t target, want source.Prefs, last string, fn func(source.Stream, time.Duration) error) error {
@@ -620,12 +622,12 @@ func (r *Runner) look(ctx context.Context, s store, m tmdb.Media, t target, want
 	}
 	var e Event
 	err := r.streams(ctx, m, t, want, "", func(st source.Stream, runtime time.Duration) error {
-		in, err := r.Get.Probe(ctx, st.URL)
+		in, err := r.probe(ctx, st, t)
 		if err != nil {
 			return err
 		}
 		// Fetch small files to a temporary folder in case they're debrid messages
-		if in.Size >= 0 && in.Size < clip {
+		if _, ok := st.Torrent(); !ok && in.Size >= 0 && in.Size < clip {
 			tmp, err := os.MkdirTemp("", "iris-")
 			if err != nil {
 				return err
@@ -653,6 +655,40 @@ func (r *Runner) look(ctx context.Context, s store, m tmdb.Media, t target, want
 	return e, err
 }
 
+// Find the size and format without downloading or adding anything
+func (r *Runner) probe(ctx context.Context, st source.Stream, t target) (download.Info, error) {
+	tor, ok := st.Torrent()
+	switch {
+	case !ok:
+		return r.Get.Probe(ctx, st.URL)
+	case r.Cfg.Proxy != "":
+		return download.Info{Size: -1}, errProxy
+	}
+	return r.Get.Look(ctx, t.number(tor))
+}
+
+// Say which episode to look for in a torrent
+func (t target) number(tor torrent.Torrent) torrent.Torrent {
+	if t.ep != nil {
+		tor.Season, tor.Episode = t.ep.Season, t.ep.Number
+	}
+	return tor
+}
+
+// Download from a direct link or a torrent
+func (r *Runner) from(ctx context.Context, st source.Stream, t target, base string, o download.Options) (string, error) {
+	tor, ok := st.Torrent()
+	if !ok {
+		return r.Get.Fetch(ctx, st.URL, base, o)
+	}
+	tor = t.number(tor)
+	// It would show your real address to everyone in the torrent
+	if r.Cfg.Proxy != "" {
+		return "", errProxy
+	}
+	return r.Get.Torrent(ctx, tor, base, o)
+}
+
 func (r *Runner) stream(ctx context.Context, st source.Stream, t target, base, request string, runtime time.Duration) (string, error) {
 	e := Event{Label: t.label, Total: -1}
 	if h := st.Height(); h > 0 {
@@ -662,7 +698,7 @@ func (r *Runner) stream(ctx context.Context, st source.Stream, t target, base, r
 		t.life.runtime = runtime
 	}
 	from := ""
-	return r.Get.Fetch(ctx, st.URL, base, download.Options{
+	return r.from(ctx, st, t, base, download.Options{
 		For:    request,
 		Stream: streamName(st),
 		Named:  func(n string) { from = n },

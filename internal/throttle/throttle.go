@@ -12,7 +12,9 @@ import (
 )
 
 // One limit for every download in this process
-var Shared = &Limiter{now: time.Now}
+var Shared = New()
+
+func New() *Limiter { return &Limiter{now: time.Now} }
 
 type Limiter struct {
 	mu    sync.Mutex
@@ -57,6 +59,13 @@ func (l *Limiter) current() int64 {
 		return l.rate
 	}
 	return 0
+}
+
+// Rate is the limit right now, 0 for none
+func (l *Limiter) Rate() int64 {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.current()
 }
 
 // Chunk is how much to read at once so the speed stays even

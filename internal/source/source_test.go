@@ -71,7 +71,7 @@ func TestNothingFound(t *testing.T) {
 		want     string
 	}{
 		{[]string{empty}, true, "not available"}, {[]string{empty, blocked}, true, "but 127.0.0.1: blocked"},
-		{[]string{blocked}, false, "blocked"}, {[]string{torrents}, false, "no direct links"},
+		{[]string{blocked}, false, "blocked"}, {[]string{torrents}, false, "only has links"},
 		{[]string{"http://127.0.0.1:1/SECRET"}, false, "can't be reached"}, {[]string{"http://bad host/SECRET"}, false, "not a valid URL"},
 	} {
 		_, _, err := Client{Services: c.services, HTTP: http.DefaultClient}.Movie(context.Background(), "tt1")
@@ -155,5 +155,29 @@ func TestRankHDRAndCodec(t *testing.T) {
 		if g := strings.Join(got, "|"); g != c.want {
 			t.Errorf("%v %v: %s", c.hdr, c.codecs, g)
 		}
+	}
+}
+
+func TestTorrents(t *testing.T) {
+	const hash = "11ea02584fa6351956f35671962ab46354d99060"
+	s := serve(t, "", `{"streams":[{"name":"1080p","infoHash":"`+hash+`","fileIdx":3,"sources":["tracker:udp://a.example:1/announce","dht:`+hash+`"],"behaviorHints":{"filename":"x.mkv","videoSize":5}},
+		{"name":"1080p","url":"magnet:?xt=urn:btih:`+hash+`"},{"name":"1080p","url":"http://a/both","infoHash":"`+hash+`"},{"name":"4k","infoHash":"`+hash+`"},{"name":"none"}]}`, nil)
+	got, _, err := Client{Services: []string{s}, HTTP: http.DefaultClient}.Movie(t.Context(), "tt1")
+	if err != nil || len(got) != 4 {
+		t.Fatalf("%+v %v", got, err)
+	}
+	one, ok := got[0].Torrent()
+	if !ok || one.Hash != hash || one.Index != 3 || one.File != "x.mkv" || got[0].Hints.Size != 5 || len(one.Trackers) != 1 || one.Trackers[0] != "udp://a.example:1/announce" {
+		t.Errorf("%+v", one)
+	}
+	if two, ok := got[1].Torrent(); !ok || two.Hash != hash || two.Index != -1 {
+		t.Errorf("%+v", two)
+	}
+	if _, ok := got[2].Torrent(); ok {
+		t.Error("torrented something with a direct link")
+	}
+	// The best quality first, then direct links
+	if r := Rank(got, Prefs{}); r[0].Name != "4k" || r[1].URL != "http://a/both" || r[2].Index == nil {
+		t.Errorf("%+v", r)
 	}
 }

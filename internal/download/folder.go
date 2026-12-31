@@ -8,6 +8,8 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+
+	"github.com/caelen-cater/iris/internal/library"
 )
 
 var ErrOpen = errors.New("downloaded, but it's open in another program so it can't be moved yet")
@@ -20,6 +22,9 @@ type meta struct {
 	// Request and stream it came from
 	For    string `json:"for,omitempty"`
 	Stream string `json:"stream,omitempty"`
+	// Hash if it's a torrent. Parts of those arrive early, so only this much can be trusted
+	Torrent string `json:"torrent,omitempty"`
+	Have    int64  `json:"have,omitempty"`
 	// Downloaded and checked, only needs moving
 	Done bool `json:"done,omitempty"`
 }
@@ -50,7 +55,7 @@ func discard(base string) {
 
 func resumable(base, want string) (int64, meta) {
 	m, ok := read(base)
-	if !ok || m.Size <= 0 || m.For != want {
+	if !ok || m.Size <= 0 || m.For != want || m.Torrent != "" {
 		return 0, meta{}
 	}
 	st, err := os.Stat(base + m.Ext)
@@ -65,6 +70,9 @@ func Unfinished(base, want string) string {
 	if n, m := resumable(base, want); n > 0 {
 		return m.Stream
 	}
+	if m, ok := read(base); ok && m.For == want && m.Have > 0 {
+		return m.Stream
+	}
 	return ""
 }
 
@@ -72,6 +80,32 @@ func Unfinished(base, want string) string {
 func Finished(base, want string) (string, bool) {
 	n, m := resumable(base, want)
 	return base + m.Ext, m.Done && n == m.Size
+}
+
+// Check a complete file and write down that it only needs moving
+func finish(base string, o Options) (string, error) {
+	m, _ := read(base)
+	file := base + m.Ext
+	ext, err := library.Verify(file)
+	if err == nil && ext != m.Ext {
+		if err = os.Rename(file, base+ext); err == nil {
+			m.Ext, file = ext, base+ext
+		}
+	}
+	if err == nil && o.Check != nil {
+		err = o.Check(file)
+	}
+	if err != nil {
+		discard(base)
+		os.Remove(file)
+		return "", err
+	}
+	st, err := os.Stat(file)
+	if err != nil {
+		return "", err
+	}
+	m.Size, m.Done, m.Torrent, m.Have = st.Size(), true, "", 0
+	return file, m.write(base)
 }
 
 // Make the folder and tell Jellyfin to skip it

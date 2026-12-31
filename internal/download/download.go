@@ -11,6 +11,8 @@ import (
 	"strings"
 	"time"
 
+	bt "github.com/anacrolix/torrent"
+
 	"github.com/caelen-cater/iris/internal/library"
 	"github.com/caelen-cater/iris/internal/netx"
 	"github.com/caelen-cater/iris/internal/throttle"
@@ -40,10 +42,15 @@ type Getter struct {
 	// Time offline before giving up
 	Patience time.Duration
 	Limit    *throttle.Limiter
+	// How long to look for someone sharing a torrent, and to wait if they all go quiet
+	Meet, Quiet time.Duration
+	// Change how torrents connect, for tests
+	Swarm func(*bt.ClientConfig)
 }
 
 func New(c *http.Client) Getter {
-	return Getter{HTTP: c, Wait: time.Second, MaxWait: 20 * time.Second, Stall: 45 * time.Second, Patience: 30 * time.Minute, Limit: throttle.Shared}
+	return Getter{HTTP: c, Wait: time.Second, MaxWait: 20 * time.Second, Stall: 45 * time.Second, Patience: 30 * time.Minute, Limit: throttle.Shared,
+		Meet: 2 * time.Minute, Quiet: 5 * time.Minute}
 }
 
 var ErrStalled = errors.New("download stalled")
@@ -59,6 +66,10 @@ func (e answered) Unwrap() error { return e.error }
 
 // Download from start to finish under the real name, resuming if there's an unfinished one
 func (g Getter) Fetch(ctx context.Context, rawURL, base string, o Options) (string, error) {
+	// Can't carry on from half a torrent
+	if m, ok := read(base); ok && m.Torrent != "" {
+		discard(base)
+	}
 	best, _ := resumable(base, o.For)
 	gained, wait, answers := time.Now(), g.Wait, 0
 	for {
@@ -98,22 +109,7 @@ func (g Getter) Fetch(ctx context.Context, rawURL, base string, o Options) (stri
 		}
 		wait = min(wait*2, g.MaxWait)
 	}
-	m, _ := read(base)
-	file := base + m.Ext
-	_, err := library.Verify(file)
-	if err == nil && o.Check != nil {
-		err = o.Check(file)
-	}
-	if err != nil {
-		discard(base)
-		return "", err
-	}
-	st, err := os.Stat(file)
-	if err != nil {
-		return "", err
-	}
-	m.Size, m.Done = st.Size(), true
-	return file, m.write(base)
+	return finish(base, o)
 }
 
 type Info struct {

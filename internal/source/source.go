@@ -18,6 +18,7 @@ import (
 	"github.com/caelen-cater/iris/internal/config"
 	"github.com/caelen-cater/iris/internal/lang"
 	"github.com/caelen-cater/iris/internal/netx"
+	"github.com/caelen-cater/iris/internal/torrent"
 	"github.com/caelen-cater/iris/internal/video"
 )
 
@@ -28,14 +29,43 @@ type Stream struct {
 	Title       string `json:"title"`
 	Description string `json:"description"`
 	URL         string `json:"url"`
-	Hints       struct {
+	// Only for torrents
+	InfoHash string   `json:"infoHash"`
+	Index    *int     `json:"fileIdx"`
+	Sources  []string `json:"sources"`
+	Hints    struct {
 		File string `json:"filename"`
+		Size int64  `json:"videoSize"`
 	} `json:"behaviorHints"`
 }
 
 // Text is everything the service says about a stream
 func (s Stream) Text() string {
 	return strings.Join([]string{s.Name, s.Title, s.Description, s.Hints.File}, "\n")
+}
+
+// Torrent is what to download if it isn't a direct link
+func (s Stream) Torrent() (torrent.Torrent, bool) {
+	t, ok := torrent.Torrent{Hash: torrent.Hash(s.InfoHash), Index: -1}, true
+	if t.Hash == "" {
+		if t, ok = torrent.Magnet(s.URL); !ok {
+			return t, false
+		}
+	}
+	if s.Index != nil {
+		t.Index = *s.Index
+	}
+	t.File = s.Hints.File
+	for _, x := range s.Sources {
+		if tr, ok := strings.CutPrefix(x, "tracker:"); ok {
+			t.Trackers = append(t.Trackers, tr)
+		}
+	}
+	return t, true
+}
+
+func (s Stream) direct() bool {
+	return strings.HasPrefix(s.URL, "http://") || strings.HasPrefix(s.URL, "https://")
 }
 
 // File name at the end of the link
@@ -156,7 +186,11 @@ func (c Client) once(ctx context.Context, service, id string) ([]Stream, error) 
 	}
 	var out []Stream
 	for _, s := range r.Streams {
-		if strings.HasPrefix(s.URL, "http://") || strings.HasPrefix(s.URL, "https://") {
+		// Direct links win if it has both
+		if s.direct() {
+			s.InfoHash = ""
+		}
+		if _, ok := s.Torrent(); ok || s.direct() {
 			out = append(out, s)
 		}
 	}
@@ -164,7 +198,7 @@ func (c Client) once(ctx context.Context, service, id string) ([]Stream, error) 
 	case len(r.Streams) == 0:
 		return nil, ErrNone
 	case len(out) == 0:
-		return nil, errors.New("has no direct links for this, only ones Iris can't download")
+		return nil, errors.New("only has links for this that Iris can't download")
 	}
 	return out, nil
 }
@@ -198,20 +232,23 @@ type Prefs struct {
 	Names []string
 }
 
-// Order streams by audio language, then quality, HDR, codec and subtitles
+// Order streams by audio language, then quality, HDR, codec and subtitles, with torrents after direct links
 func Rank(streams []Stream, p Prefs) []Stream {
 	type scored struct {
 		Stream
-		key [6]int
+		key [7]int
 	}
 	var all []scored
 	for _, s := range streams {
 		h := s.Height()
 		text := s.Text()
 		f := lang.Find(text, p.Names...)
-		k := [6]int{listed(p.Audio, f.Audio, f.Multi), 0, -h, dynamic(p.HDR, video.HDR(text)), listed(p.Codecs, video.Codecs(text), false), listed(p.Subs, f.Subs, false)}
+		k := [7]int{listed(p.Audio, f.Audio, f.Multi), 0, -h, dynamic(p.HDR, video.HDR(text)), listed(p.Codecs, video.Codecs(text), false), listed(p.Subs, f.Subs, false)}
 		if h == 0 {
 			k[1] = 1
+		}
+		if !s.direct() {
+			k[6] = 1
 		}
 		all = append(all, scored{s, k})
 	}
