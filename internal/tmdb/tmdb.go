@@ -1,6 +1,7 @@
 package tmdb
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -12,12 +13,11 @@ import (
 	"strings"
 	"time"
 
+	"github.com/caelen-cater/iris/internal/config"
 	"github.com/caelen-cater/iris/internal/netx"
 )
 
-const DefaultBase = "https://api.themoviedb.org/3"
-
-var ErrNotFound = errors.New("not found on TMDB")
+var ErrNotFound = errors.New("not found")
 
 type Kind string
 
@@ -67,6 +67,23 @@ type Client struct {
 	HTTP  *http.Client
 	// How long to retry while offline
 	Patience time.Duration
+	// Host of a server used instead of TMDB
+	Other string
+}
+
+func New(c config.Config, h *http.Client) Client {
+	t := Client{Base: strings.TrimRight(cmp.Or(c.SearchURL, config.TMDB), "/"), Token: c.SearchKey, HTTP: h}
+	if !c.OnTMDB() {
+		t.Other = config.ServiceName(c.SearchURL)
+	}
+	return t
+}
+
+func (c Client) Name() string {
+	if c.Other != "" {
+		return c.Other
+	}
+	return "TMDB"
 }
 
 func (c Client) get(ctx context.Context, path string, q url.Values, out any) error {
@@ -79,7 +96,7 @@ func (c Client) once(ctx context.Context, path string, q url.Values, out any) er
 	}
 	// Use v4 tokens as bearer, v3 keys as a parameter
 	bearer := strings.HasPrefix(c.Token, "eyJ")
-	if !bearer {
+	if !bearer && c.Token != "" {
 		q.Set("api_key", c.Token)
 	}
 	req, err := http.NewRequestWithContext(ctx, "GET", c.Base+path+"?"+q.Encode(), nil)
@@ -96,22 +113,26 @@ func (c Client) once(ctx context.Context, path string, q url.Values, out any) er
 	req.Header.Set("User-Agent", netx.UserAgent())
 	res, err := c.HTTP.Do(req)
 	if err != nil {
-		return fmt.Errorf("can't reach TMDB: %w", netx.Scrub(err))
+		return fmt.Errorf("can't reach %s: %w", c.Name(), netx.Scrub(err))
 	}
 	defer res.Body.Close()
 	switch res.StatusCode {
 	case http.StatusOK:
 		return json.NewDecoder(res.Body).Decode(out)
 	case http.StatusUnauthorized:
-		return errors.New("TMDB rejected tmdb_token")
+		return fmt.Errorf("%s rejected search_key", c.Name())
 	case http.StatusNotFound:
-		return ErrNotFound
+		return fmt.Errorf("%w on %s", ErrNotFound, c.Name())
 	}
 	return netx.Refuse(res)
 }
 
 // Check the token
 func (c Client) Ping(ctx context.Context) error {
+	if c.Other != "" {
+		_, err := c.Search(ctx, "a")
+		return err
+	}
 	var r struct{}
 	return c.get(ctx, "/configuration", nil, &r)
 }

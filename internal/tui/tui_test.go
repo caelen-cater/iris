@@ -139,7 +139,7 @@ func TestFirstRun(t *testing.T) {
 		t.Error(s)
 	}
 	// Adding another keeps the first
-	press(m, "down", "enter", "https://two.example/manifest.json", "enter")
+	press(m, "down", "down", "enter", "https://two.example/manifest.json", "enter")
 	if len(m.cfg.Services) != 2 || m.cfg.Services[1] != "https://two.example/manifest.json" {
 		t.Errorf("%q", m.cfg.Services)
 	}

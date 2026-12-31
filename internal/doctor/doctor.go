@@ -52,7 +52,7 @@ func New(c config.Config) (*Doctor, error) {
 		return nil, err
 	}
 	h.Timeout = 20 * time.Second
-	return &Doctor{Cfg: c, TMDB: tmdb.DefaultBase, RD: "https://api.real-debrid.com/rest/1.0", HTTP: h}, nil
+	return &Doctor{Cfg: c, TMDB: tmdb.New(c, h).Base, RD: "https://api.real-debrid.com/rest/1.0", HTTP: h}, nil
 }
 
 // Run every check that applies
@@ -106,15 +106,19 @@ func (d *Doctor) File(context.Context) Result {
 
 func (d *Doctor) Token(ctx context.Context) Result {
 	r := Result{Check: "tmdb", State: OK, Detail: "Token works"}
-	if d.Cfg.TMDBToken == "" {
-		return r.fail("No token set", "iris config set tmdb_token")
+	fix, c := "iris config set search_key", tmdb.New(d.Cfg, d.HTTP)
+	c.Base = d.TMDB
+	if c.Other != "" {
+		r.Check, r.Detail, fix = "search", c.Other+" works", "iris config set search_url, or search_key"
+	} else if c.Token == "" {
+		return r.fail("No token set", fix)
 	}
-	err := tmdb.Client{Base: d.TMDB, Token: d.Cfg.TMDBToken, HTTP: d.HTTP}.Ping(ctx)
+	err := c.Ping(ctx)
 	if netx.Offline(err) {
 		return r.fail(err.Error(), d.connection())
 	}
 	if err != nil {
-		return r.fail(err.Error(), "iris config set tmdb_token")
+		return r.fail(err.Error(), fix)
 	}
 	return r
 }

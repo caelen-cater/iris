@@ -97,10 +97,16 @@ func (a *app) setup() *cobra.Command {
 				key, label string
 				test       func(*doctor.Doctor, context.Context) doctor.Result
 			}{
-				{"tmdb_token", "TMDB read token or API key", (*doctor.Doctor).Token},
+				{"search_key", "TMDB read token or API key", (*doctor.Doctor).Token},
 				{"services", "Stremio add-on URL, with a space between them if you have more", (*doctor.Doctor).Service},
 				{"download_dir", "Download folder", (*doctor.Doctor).Folder},
 			} {
+				if s.key == "search_key" && !cfg.OnTMDB() {
+					if d, err := a.newDoctor(cfg); err == nil {
+						a.result(d.Token(c.Context()))
+					}
+					continue
+				}
 				if err := a.askFor(c.Context(), q, &cfg, s.key, s.label, s.test); err != nil {
 					if errors.Is(err, io.EOF) {
 						return setup{fmt.Errorf("setup stopped before %s, run it again to finish", s.key)}

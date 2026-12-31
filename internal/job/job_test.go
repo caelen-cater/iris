@@ -68,7 +68,7 @@ func show(t *testing.T, parallel int) (*Runner, *record) {
 	}))
 	t.Cleanup(s.Close)
 	c := config.Default()
-	c.DownloadDir, c.Services, c.TMDBToken, c.Parallel = t.TempDir(), []string{s.URL}, "t", parallel
+	c.DownloadDir, c.Services, c.SearchKey, c.Parallel = t.TempDir(), []string{s.URL}, "t", parallel
 	r, err := New(c, nil)
 	if err != nil {
 		t.Fatal(err)

@@ -1,6 +1,7 @@
 package config
 
 import (
+	"cmp"
 	"errors"
 	"fmt"
 	"net/url"
@@ -24,7 +25,8 @@ type Field struct {
 }
 
 var Fields = []Field{
-	{Key: "tmdb_token", Help: "TMDB read token or API key", Secret: true, ptr: func(c *Config) any { return &c.TMDBToken }},
+	{Key: "search_key", Help: "TMDB read token or API key, or the key for your own search server", Secret: true, ptr: func(c *Config) any { return &c.SearchKey }},
+	{Key: "search_url", Help: "Where searches go, TMDB or a server that works like it", ptr: func(c *Config) any { return &c.SearchURL }, check: checkSearch},
 	{Key: "services", Help: "Stremio add-on URLs to look for media on, tried in order", ptr: func(c *Config) any { return &c.Services }, check: checkServices},
 	{Key: "rd_key", Help: "Optional Real-Debrid API key, only used to check your subscription", Secret: true, ptr: func(c *Config) any { return &c.RDKey }},
 	{Key: "download_dir", Help: "Where files are saved", Profile: true, ptr: func(c *Config) any { return &c.DownloadDir }, check: notEmpty},
@@ -74,6 +76,9 @@ func FindField(key string) (Field, error) {
 			}
 		}
 	}
+	if key == "tmdb_token" {
+		return Field{}, errors.New("tmdb_token is called search_key now")
+	}
 	if strings.HasPrefix(key, "sftp.") {
 		return Field{}, errors.New("SFTP is a mirror now, set it up with: iris mirrors add <name>")
 	}
@@ -118,6 +123,13 @@ func (f Field) Set(c *Config, v string) error {
 			return err
 		}
 	}
+	if f.Key == "search_url" {
+		v = cmp.Or(v, TMDB)
+		// Never send a key to a server it isn't for
+		if searchHost(v) != searchHost(c.SearchURL) {
+			c.SearchKey = ""
+		}
+	}
 	switch p := f.ptr(c).(type) {
 	case nil:
 		return errors.New("there's no mirror with that setting, see: iris mirrors")
@@ -153,6 +165,17 @@ func ParseQuality(q string) (int, error) {
 		return 0, fmt.Errorf("quality %q should be best, 4k or something like 1080p", q)
 	}
 	return h, nil
+}
+
+func checkSearch(s string) error {
+	u, err := url.Parse(s)
+	if err != nil || u.Host == "" || (u.Scheme != "https" && u.Scheme != "http") {
+		return errors.New("that isn't a search server, it should look like https://search.example.com/3")
+	}
+	if u.User != nil || u.RawQuery != "" {
+		return errors.New("leave the key out of the address, it goes in search_key")
+	}
+	return nil
 }
 
 func checkServices(s string) error {

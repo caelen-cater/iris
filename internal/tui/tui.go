@@ -669,6 +669,7 @@ func (m *model) edit(f config.Field, next func() tea.Cmd) {
 		if v == "-" {
 			v = ""
 		}
+		key := m.cfg.SearchKey
 		// Reload so changes made elsewhere aren't lost
 		c, err := config.Load()
 		if f.Key == "services" && v != "" {
@@ -687,6 +688,9 @@ func (m *model) edit(f config.Field, next func() tea.Cmd) {
 		m.cfg = c
 		m.reset()
 		m.say("Saved " + f.Key)
+		if f.Key == "search_url" && key != "" && c.SearchKey == "" {
+			m.say("Saved search_url and removed search_key, because it was for the old server")
+		}
 		if f.Key == "parallel" && m.stop != nil {
 			m.stop()
 		}

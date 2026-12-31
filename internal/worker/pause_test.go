@@ -66,7 +66,7 @@ func slow(t *testing.T) (w Worker, dir string, fast chan struct{}, log func() st
 	t.Cleanup(s.Close)
 	path := filepath.Join(t.TempDir(), "log")
 	c := config.Default()
-	c.DownloadDir, c.Services, c.TMDBToken = filepath.Join(t.TempDir(), "lib"), []string{s.URL}, "t"
+	c.DownloadDir, c.Services, c.SearchKey = filepath.Join(t.TempDir(), "lib"), []string{s.URL}, "t"
 	add := `echo "$IRIS_EVENT $IRIS_TITLE $IRIS_YEAR $IRIS_QUALITY $IRIS_SIZE" >> ` + path
 	c.Hooks = map[string][]string{"paused": {add}, "resumed": {add}, "started": {add}, "finished": {add}, "queue-finished": {add}}
 	if err := c.Save(); err != nil {

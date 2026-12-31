@@ -1,6 +1,7 @@
 package config
 
 import (
+	"cmp"
 	"errors"
 	"fmt"
 	"io/fs"
@@ -26,23 +27,28 @@ type Config struct {
 	SpeedLimit     string                    `toml:"speed_limit"`
 	SpeedHours     string                    `toml:"speed_limit_hours"`
 	Services       []string                  `toml:"services"`
-	TMDBToken      string                    `toml:"tmdb_token"`
+	SearchURL      string                    `toml:"search_url"`
+	SearchKey      string                    `toml:"search_key"`
 	RDKey          string                    `toml:"rd_key"`
 	Proxy          string                    `toml:"proxy"`
 	HookTimeout    int                       `toml:"hook_timeout"`
 	Mirrors        []Mirror                  `toml:"mirrors,omitempty"`
 	Profiles       map[string]map[string]any `toml:"profiles,omitempty"`
 	Hooks          map[string][]string       `toml:"hooks,omitempty"`
-	// Only read, to turn it into a mirror
-	Old *Mirror `toml:"sftp,omitempty"`
+	// Only read, to turn them into a mirror and search_key
+	Old      *Mirror `toml:"sftp,omitempty"`
+	OldToken string  `toml:"tmdb_token,omitempty"`
 }
 
 var HookEvents = []string{"added", "started", "ready", "finished", "failed", "paused", "resumed", "queue-finished"}
+
+const TMDB = "https://api.themoviedb.org/3"
 
 func Default() Config {
 	home, _ := os.UserHomeDir()
 	return Config{
 		DownloadDir: filepath.Join(home, "Media"),
+		SearchURL:   TMDB,
 		Quality:     "best",
 		Parallel:    3,
 		Priority:    1,
@@ -82,6 +88,10 @@ func Load() (Config, error) {
 		return c, fmt.Errorf("%s: unknown setting %q", p, u[0].String())
 	}
 	c.moveSFTP()
+	if c.SearchKey == "" && c.OnTMDB() {
+		c.SearchKey = c.OldToken
+	}
+	c.OldToken = ""
 	for i, m := range c.Mirrors {
 		if m.Type == SFTP && m.Port == 0 {
 			c.Mirrors[i].Port = 22
@@ -160,13 +170,28 @@ func (c Config) Unfinished() (string, error) {
 // List settings needed to download
 func (c Config) Missing() []string {
 	var m []string
-	if c.TMDBToken == "" {
-		m = append(m, "tmdb_token")
+	// Other servers might not need one
+	if c.SearchKey == "" && c.OnTMDB() {
+		m = append(m, "search_key")
 	}
 	if len(c.Services) == 0 {
 		m = append(m, "services")
 	}
 	return m
+}
+
+// OnTMDB is if searches go to TMDB and not another server
+func (c Config) OnTMDB() bool {
+	host := searchHost(c.SearchURL)
+	return host == "api.themoviedb.org" || host == "api.tmdb.org"
+}
+
+func searchHost(s string) string {
+	u, err := url.Parse(cmp.Or(s, TMDB))
+	if err != nil {
+		return ""
+	}
+	return strings.ToLower(u.Host)
 }
 
 // Name a service without its path, which can have keys in it

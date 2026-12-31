@@ -679,6 +679,7 @@ func (a *app) config() *cobra.Command {
 			if err != nil {
 				return setup{err}
 			}
+			key := cfg.SearchKey
 			var v string
 			if len(args) == 2 {
 				v = args[1]
@@ -693,7 +694,13 @@ func (a *app) config() *cobra.Command {
 			if err != nil {
 				return setup{err}
 			}
-			return cfg.Save()
+			if err := cfg.Save(); err != nil {
+				return err
+			}
+			if f.Key == "search_url" && key != "" && cfg.SearchKey == "" && !a.json {
+				fmt.Fprintln(a.out, "Removed search_key because it was for the old server. If this one needs a key, run iris config set search_key")
+			}
+			return nil
 		}}
 	a.profileFlag(set)
 	c := &cobra.Command{Use: "config", Short: "Show settings, with keys hidden", Args: cobra.NoArgs,

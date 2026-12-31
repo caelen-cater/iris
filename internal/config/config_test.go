@@ -15,7 +15,7 @@ func TestSaveLoad(t *testing.T) {
 	if err != nil || len(c.Missing()) != 2 {
 		t.Fatalf("no file yet: %v, missing %v", err, c.Missing())
 	}
-	c.TMDBToken, c.RDKey, c.Services = "a", "b", []string{"http://media.local/key=SECRET/manifest.json", "stremio://two.local"}
+	c.SearchKey, c.RDKey, c.Services = "a", "b", []string{"http://media.local/key=SECRET/manifest.json", "stremio://two.local"}
 	c.DownloadDir = "/lib"
 	c.Mirrors = []Mirror{{Name: "nas", Type: SFTP, Host: "nas.local", Port: 22}, {Name: "b2", Type: S3, Bucket: "films"}}
 	if err := c.Save(); err != nil {
@@ -214,6 +214,55 @@ func TestEndpoint(t *testing.T) {
 	for _, in := range []string{"https://s3.com/films", "ftp://x", "https://", "https://key:pass@s3.com"} {
 		if _, _, err := ParseEndpoint(in); err == nil {
 			t.Errorf("%q was allowed", in)
+		}
+	}
+}
+
+func TestSearchServer(t *testing.T) {
+	f, err := FindField("search_url")
+	if err != nil {
+		t.Fatal(err)
+	}
+	c := Config{Services: []string{"x"}}
+	for _, bad := range []string{"search.example.com", "ftp://x", "https://", "https://x/3?api_key=1", "https://me:pw@x/3"} {
+		if f.Set(&c, bad) == nil {
+			t.Errorf("%q was allowed", bad)
+		}
+	}
+	if m := c.Missing(); len(m) != 1 {
+		t.Errorf("TMDB needs a token, missing %v", m)
+	}
+	c.SearchKey = "TOKEN"
+	for in, want := range map[string]string{"": "TOKEN", TMDB + "/": "TOKEN", "https://search.example.com/3": ""} {
+		c := c
+		if err := f.Set(&c, in); err != nil || c.SearchKey != want || len(c.Missing()) != 0 {
+			t.Errorf("%q: %v, key %q, missing %v", in, err, c.SearchKey, c.Missing())
+		}
+	}
+}
+
+func TestOldToken(t *testing.T) {
+	p := filepath.Join(t.TempDir(), "config.toml")
+	t.Setenv("IRIS_CONFIG", p)
+	for in, want := range map[string]string{
+		"tmdb_token = 'OLD'":                                   "OLD",
+		"tmdb_token = 'OLD'\nsearch_url = ''":                  "OLD",
+		"tmdb_token = 'OLD'\nsearch_key = 'NEW'":               "NEW",
+		"tmdb_token = 'OLD'\nsearch_url = 'https://x.example'": "",
+	} {
+		os.WriteFile(p, []byte(in), 0o600)
+		c, err := Load()
+		if err != nil || c.SearchKey != want {
+			t.Errorf("%s: %q %v", in, c.SearchKey, err)
+		}
+		if err := c.Save(); err != nil {
+			t.Error(err)
+		}
+		if b, _ := os.ReadFile(p); strings.Contains(string(b), "tmdb_token") {
+			t.Errorf("still there\n%s", b)
+		}
+		if again, err := Load(); err != nil || again.SearchKey != want {
+			t.Errorf("%s: %q after saving, %v", in, again.SearchKey, err)
 		}
 	}
 }

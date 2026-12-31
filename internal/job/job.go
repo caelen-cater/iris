@@ -120,9 +120,11 @@ func New(c config.Config, on func(Event)) (*Runner, error) {
 		return nil, err
 	}
 	var mu sync.Mutex
+	search := tmdb.New(c, h)
+	search.Patience = 2 * time.Minute
 	return &Runner{
 		Cfg:        c,
-		TMDB:       tmdb.Client{Base: tmdb.DefaultBase, Token: c.TMDBToken, HTTP: h, Patience: 2 * time.Minute},
+		TMDB:       search,
 		Source:     source.Client{Services: c.Services, HTTP: h, Patience: 2 * time.Minute},
 		Get:        download.New(h),
 		Slots:      NewSlots(c.Parallel),
@@ -206,7 +208,7 @@ func (r *Runner) run(ctx context.Context, q Request, media *tmdb.Media) error {
 	}
 	*media = m
 	if m.IMDB == "" {
-		return fmt.Errorf("TMDB has no IMDb ID for %s, so it can't be looked up", m.Title)
+		return fmt.Errorf("%s has no IMDb ID for %s, so it can't be looked up", r.TMDB.Name(), m.Title)
 	}
 	todo, err := r.targets(ctx, m, q)
 	if err != nil {

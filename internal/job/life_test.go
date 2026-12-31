@@ -43,7 +43,7 @@ func watched(t *testing.T, file http.HandlerFunc) (*Runner, func() []string) {
 	t.Cleanup(s.Close)
 	c := config.Default()
 	root := t.TempDir()
-	c.DownloadDir, c.Services, c.TMDBToken = filepath.Join(root, "library"), []string{s.URL + "/manifest.json"}, "t"
+	c.DownloadDir, c.Services, c.SearchKey = filepath.Join(root, "library"), []string{s.URL + "/manifest.json"}, "t"
 	log := filepath.Join(root, "log")
 	c.Hooks = map[string][]string{}
 	for _, e := range config.HookEvents {

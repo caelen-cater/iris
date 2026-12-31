@@ -98,7 +98,9 @@ func (e env) typed(in string, args ...string) (int, string, string) {
 	}, newRunner: func(c config.Config, on func(job.Event)) (*job.Runner, error) {
 		r, err := job.New(c, on)
 		if err == nil {
-			r.TMDB.Base = e.url + "/3"
+			if c.OnTMDB() {
+				r.TMDB.Base = e.url + "/3"
+			}
 		}
 		return r, err
 	}}
@@ -107,7 +109,7 @@ func (e env) typed(in string, args ...string) (int, string, string) {
 }
 
 func (e env) configure() {
-	for k, v := range map[string]string{"tmdb_token": "tok", "rd_key": "SECRETKEY", "services": e.url + "/realdebrid=SECRETKEY/manifest.json", "download_dir": e.dir} {
+	for k, v := range map[string]string{"search_key": "tok", "rd_key": "SECRETKEY", "services": e.url + "/realdebrid=SECRETKEY/manifest.json", "download_dir": e.dir} {
 		if code, _, err := e.run("config", "set", k, v); code != 0 {
 			e.t.Fatalf("%s: %s", k, err)
 		}
@@ -116,7 +118,7 @@ func (e env) configure() {
 
 func TestExitCodes(t *testing.T) {
 	e := newEnv(t)
-	if code, _, err := e.run("get", "movie", "1"); code != 2 || !strings.Contains(err, "tmdb_token") {
+	if code, _, err := e.run("get", "movie", "1"); code != 2 || !strings.Contains(err, "search_key") {
 		t.Errorf("no config: %d %s", code, err)
 	}
 	e.configure()
@@ -260,7 +262,7 @@ func TestSetup(t *testing.T) {
 	in := strings.Join([]string{"wrong", "n", "tok", "nonsense", e.url, e.dir, "SECRETKEY", "klingon", "en, ja", "", "y"}, "\n") + "\n"
 	code, out, errOut := e.typed(in, "setup")
 	c, err := config.Load()
-	if code != 0 || err != nil || c.TMDBToken != "tok" || c.RDKey != "SECRETKEY" || len(c.Services) != 1 || c.Services[0] != e.url || c.DownloadDir != e.dir || c.Audio != "en, ja" {
+	if code != 0 || err != nil || c.SearchKey != "tok" || c.RDKey != "SECRETKEY" || len(c.Services) != 1 || c.Services[0] != e.url || c.DownloadDir != e.dir || c.Audio != "en, ja" {
 		t.Errorf("%d %+v %v\n%s%s", code, c, err, out, errOut)
 	}
 	if !strings.Contains(out, "TMDB rejected") || strings.Contains(out, "SECRETKEY") {
@@ -611,5 +613,26 @@ func TestMirrors(t *testing.T) {
 	}
 	if c, _ := config.Load(); len(c.Mirrors) != 0 {
 		t.Errorf("%+v", c.Mirrors)
+	}
+}
+
+func TestSearchServer(t *testing.T) {
+	e := newEnv(t)
+	t.Setenv("HOME", t.TempDir())
+	t.Setenv("XDG_CONFIG_HOME", "")
+	e.run("config", "set", "search_key", "tok")
+	if _, out, _ := e.run("config", "set", "search_url", e.url+"/3"); !strings.Contains(out, "Removed search_key") {
+		t.Error(out)
+	}
+	// No TMDB token asked for
+	in := strings.Join([]string{e.url, e.dir, "", "", "", "n"}, "\n") + "\n"
+	if code, out, errOut := e.typed(in, "setup"); code != 0 || !strings.Contains(out, "127.0.0.1 works") || strings.Contains(out, "TMDB read token") {
+		t.Errorf("%d\n%s%s", code, out, errOut)
+	}
+	if code, out, _ := e.run("search", "film"); code != 0 || !strings.Contains(out, "Film 1") {
+		t.Errorf("%d\n%s", code, out)
+	}
+	if code, out, _ := e.run("doctor"); code != 0 || !strings.Contains(out, "search       127.0.0.1 works") {
+		t.Errorf("%d\n%s", code, out)
 	}
 }
