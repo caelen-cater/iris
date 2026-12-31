@@ -8,11 +8,12 @@ Give it a Stremio add-on, tell it what you want, and it downloads and names ever
 
 Iris doesn't host or include any media, and there's no source built in. You add your own.
 
-Public domain add-ons that work:
+Public domain add-ons:
 
 - [Archive.org](https://stremio-addons.net/addons/archive.org), tested with A Trip to the Moon (1902) and The Great Train Robbery (1903)
+- [Public Domain Movies](https://caching.stremio.net/publicdomainmovies.now.sh/manifest.json) by Stremio, which uses torrents
 
-It matches by title, so you can end up with a different film, or one that isn't public domain. If you're not sure, look it up on [archive.org](https://archive.org) first.
+Archive.org matches by title, so you can end up with a different film, or one that isn't public domain. If you're not sure, look it up on [archive.org](https://archive.org) first.
 
 ## Intended use
 
@@ -55,7 +56,7 @@ If something isn't working, run `iris doctor`.
 | Command | What it does |
 |---|---|
 | `iris` | Opens the full-screen version |
-| `iris search <title>` | Finds a TMDB ID |
+| `iris search <title or id>` | Finds a film or show |
 | `iris get movie 775` | Downloads a film |
 | `iris get tv <tmdb id> -s 1 -e 2-5` | Downloads episodes |
 | `iris add tv <tmdb id>` | Adds to the queue |
@@ -71,6 +72,8 @@ If something isn't working, run `iris doctor`.
 | `iris notices` | Shows message clips sent instead of a video |
 | `iris update` | Gets the latest version |
 
+You can do all of this in the full-screen version too. Picking something from the search shows its poster and details first, and you can change things like the quality or folder for just that download. Posters are real pictures in iTerm2, WezTerm, kitty and Ghostty, and coloured blocks everywhere else.
+
 Seasons and episodes can be `2`, `1-3`, `1,4`, or `~2` for everything except 2.
 
 Shows finish the first episode before starting the rest, so you can start watching. Use `--priority 3` to do that with the first three, or `--no-priority` to download them all at once.
@@ -83,9 +86,37 @@ Shows finish the first episode before starting the rest, so you can start watchi
 iris services add https://example.com/manifest.json
 ```
 
-Any Stremio add-on with direct links works. Torrents are skipped. If the add-on has a settings page, set it up there first and copy the link it gives you, including your debrid key if it needs one.
+Any Stremio add-on works, with direct links or torrents. If the add-on has a settings page, set it up there first and copy the link it gives you, including your debrid key if it needs one.
 
 You can add more than one. Iris checks all of them, and your order decides who goes first when they have the same quality.
+
+## Torrents
+
+Iris downloads torrents by itself, so you don't need another app. Everyone else in the torrent can see your IP address, and Iris uploads to them at up to 1 MB/s until your download is done.
+
+If you have Real-Debrid, add your key and it downloads them for you instead:
+
+```bash
+iris config set rd_key
+```
+
+With a key, every torrent goes through Real-Debrid, and Iris never does it itself. Torrents can't go through a proxy, so if you have one set you'll need a key.
+
+## Search
+
+You can search by title or by TMDB ID. A film and a show can have the same ID, so you might get both.
+
+Iris searches TMDB, and `search_key` is your TMDB token. You can use your own server instead, like one that only shows what your service has:
+
+```bash
+iris config set search_url https://example.com/3
+```
+
+Changing the server removes the old key, so your TMDB token never gets sent to it. If the new one needs a key, set `search_key` again. It has to answer these the same way TMDB does:
+
+- `/search/multi`
+- `/movie/{id}` and `/tv/{id}`, with `external_ids`
+- `/tv/{id}/season/{number}`
 
 ## Quality
 
