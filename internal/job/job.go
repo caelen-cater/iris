@@ -16,6 +16,7 @@ import (
 	"github.com/gofrs/flock"
 
 	"github.com/caelen-cater/iris/internal/config"
+	"github.com/caelen-cater/iris/internal/debrid"
 	"github.com/caelen-cater/iris/internal/download"
 	"github.com/caelen-cater/iris/internal/hook"
 	"github.com/caelen-cater/iris/internal/lang"
@@ -33,7 +34,7 @@ var (
 	ErrBusy    = errors.New("already being downloaded")
 	ErrPaused  = errors.New("paused")
 	ErrPending = errors.New("your debrid service is still getting this one")
-	errProxy   = errors.New("torrents can't go through your proxy")
+	errProxy   = errors.New("torrents can't go through your proxy, set rd_key to get them with Real-Debrid instead")
 	ErrAccount = errors.New("your debrid service refused your account, check your key and subscription")
 )
 
@@ -97,6 +98,7 @@ func broken(label string, err error) Event {
 type Runner struct {
 	Cfg    config.Config
 	TMDB   tmdb.Client
+	Debrid debrid.Client
 	Source source.Client
 	Get    download.Getter
 	Slots  *Slots
@@ -127,6 +129,7 @@ func New(c config.Config, on func(Event)) (*Runner, error) {
 	return &Runner{
 		Cfg:        c,
 		TMDB:       search,
+		Debrid:     debrid.New(c.RDKey, h),
 		Source:     source.Client{Services: c.Services, HTTP: h, Patience: 2 * time.Minute},
 		Get:        download.New(h),
 		Slots:      NewSlots(c.Parallel),
@@ -661,6 +664,12 @@ func (r *Runner) probe(ctx context.Context, st source.Stream, t target) (downloa
 	switch {
 	case !ok:
 		return r.Get.Probe(ctx, st.URL)
+	case r.Cfg.RDKey != "":
+		in := download.Info{Size: -1, Ext: filepath.Ext(tor.File)}
+		if st.Hints.Size > 0 {
+			in.Size = st.Hints.Size
+		}
+		return in, nil
 	case r.Cfg.Proxy != "":
 		return download.Info{Size: -1}, errProxy
 	}
@@ -675,18 +684,30 @@ func (t target) number(tor torrent.Torrent) torrent.Torrent {
 	return tor
 }
 
-// Download from a direct link or a torrent
+// Download from a direct link, through Real-Debrid if there's a key, or from the torrent itself
 func (r *Runner) from(ctx context.Context, st source.Stream, t target, base string, o download.Options) (string, error) {
 	tor, ok := st.Torrent()
 	if !ok {
 		return r.Get.Fetch(ctx, st.URL, base, o)
 	}
 	tor = t.number(tor)
-	// It would show your real address to everyone in the torrent
-	if r.Cfg.Proxy != "" {
-		return "", errProxy
+	if r.Cfg.RDKey == "" {
+		// It would show your real address to everyone in the torrent
+		if r.Cfg.Proxy != "" {
+			return "", errProxy
+		}
+		return r.Get.Torrent(ctx, tor, base, o)
 	}
-	return r.Get.Torrent(ctx, tor, base, o)
+	link, err := r.Debrid.Link(ctx, tor)
+	switch {
+	case errors.Is(err, debrid.ErrPending):
+		return "", ErrPending
+	case errors.Is(err, debrid.ErrAccount):
+		return "", ErrAccount
+	case err != nil:
+		return "", err
+	}
+	return r.Get.Fetch(ctx, link, base, o)
 }
 
 func (r *Runner) stream(ctx context.Context, st source.Stream, t target, base, request string, runtime time.Duration) (string, error) {

@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/caelen-cater/iris/internal/config"
+	"github.com/caelen-cater/iris/internal/debrid"
 	"github.com/caelen-cater/iris/internal/format"
 	"github.com/caelen-cater/iris/internal/netx"
 	"github.com/caelen-cater/iris/internal/notice"
@@ -52,7 +53,7 @@ func New(c config.Config) (*Doctor, error) {
 		return nil, err
 	}
 	h.Timeout = 20 * time.Second
-	return &Doctor{Cfg: c, TMDB: tmdb.New(c, h).Base, RD: "https://api.real-debrid.com/rest/1.0", HTTP: h}, nil
+	return &Doctor{Cfg: c, TMDB: tmdb.New(c, h).Base, RD: debrid.DefaultBase, HTTP: h}, nil
 }
 
 // Run every check that applies
