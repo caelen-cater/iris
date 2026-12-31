@@ -3,6 +3,7 @@ package tui
 import (
 	"fmt"
 	"path/filepath"
+	"slices"
 	"strings"
 
 	tea "charm.land/bubbletea/v2"
@@ -47,6 +48,9 @@ func (m *model) render() string {
 	}
 	top, bottom := m.header(), m.footer()
 	live := m.downloads()
+	if m.onSheet() {
+		live = nil
+	}
 	room := m.h - len(top) - len(bottom) - len(live)
 	// Hide progress before the menu on small screens
 	if room < 3 {
@@ -66,11 +70,11 @@ func (m *model) render() string {
 
 func (m *model) header() []string {
 	version := m.version
-	if m.profile != "" {
-		version += "  " + m.profile + " profile"
+	if m.using != "" {
+		version += "  " + m.using + " profile"
 	}
 	name := bold.Render("Iris") + "  " + dim.Render(version)
-	if m.h < 22 || m.w < 60 {
+	if m.h < 22 || m.w < 60 || m.onSheet() {
 		return []string{" " + strong.Render("iris") + "  " + dim.Render(version) + "  " + m.status(), ""}
 	}
 	out := []string{""}
@@ -104,6 +108,9 @@ func (m *model) status() string {
 }
 
 func (m *model) list(room int) []string {
+	if m.onSheet() {
+		return m.page(room)
+	}
 	var out []string
 	if t := m.title(); t != "" {
 		out = append(out, "  "+dim.Render(t), "")
@@ -113,25 +120,42 @@ func (m *model) list(room int) []string {
 	if len(rows) == 0 {
 		return append(out, "    "+dim.Render(m.empty()))
 	}
-	room = max(room-1, 1)
-	from := max(0, min(m.cur-room/2, len(rows)-room))
+	return append(out, m.table(rows, max(room-1, 1), m.w)...)
+}
+
+// Rows with the chosen one in view, and its details in full
+func (m *model) table(rows []row, room, width int) (out []string) {
 	wide := 0
 	for _, r := range rows {
 		wide = max(wide, lipgloss.Width(r.title))
 	}
-	wide = min(wide, m.w/2)
-	for i := from; i < min(from+room, len(rows)); i++ {
+	wide = min(wide, width/2)
+	var full []string
+	if m.cur < len(rows) {
+		full = strings.Split(lipgloss.NewStyle().Width(max(width-wide-9, 10)).Render(rows[m.cur].detail), "\n")
+		full = full[:min(len(full), max(room/2, 1))]
+	}
+	fit := max(room-max(len(full)-1, 0), 1)
+	from := max(0, min(m.cur-fit/2, len(rows)-fit))
+	cut := lipgloss.NewStyle().MaxWidth(width)
+	for i := from; i < min(from+fit, len(rows)); i++ {
 		r := rows[i]
-		mark, style := "    ", lipgloss.NewStyle()
+		mark, style, lines := "    ", lipgloss.NewStyle(), []string{r.detail}
 		if i == m.cur && m.ask == nil {
-			mark, style = "  "+strong.Render("❯")+" ", strong
+			mark, style, lines = "  "+strong.Render("❯")+" ", strong, full
 		}
 		title := lipgloss.NewStyle().Width(wide).MaxWidth(wide).MaxHeight(1).Render(style.Render(r.title))
-		detail := dim.Render(r.detail)
+		look := dim
 		if r.bad {
-			detail = wrong.Render(r.detail)
+			look = wrong
 		}
-		out = append(out, mark+title+"   "+detail)
+		out = append(out, cut.Render(mark+title+"   "+look.Render(strings.TrimRight(lines[0], " "))))
+		for _, l := range lines[1:] {
+			out = append(out, cut.Render(strings.Repeat(" ", wide+7)+look.Render(strings.TrimRight(l, " "))))
+		}
+	}
+	if more := len(rows) - from - fit; more > 0 {
+		out = append(out, "    "+dim.Render(fmt.Sprintf("↓ %d more", more)))
 	}
 	return out
 }
@@ -225,6 +249,9 @@ func (m *model) footer() []string {
 		keys = [][2]string{{"Enter", "save"}, {"Esc", "cancel"}}
 	case m.at != home || m.in.Value() != "":
 		keys = [][2]string{{"↑↓", "choose"}, {"Enter", "select"}, {"Esc", "back"}, {"Ctrl+C", "leave"}}
+	}
+	if rows := m.rows(); m.ask == nil && m.in.Value() == "" && m.cur < len(rows) && rows[m.cur].turn != nil {
+		keys = slices.Insert(keys, 1, [2]string{"←→", "change"})
 	}
 	hint := " "
 	for _, k := range keys {

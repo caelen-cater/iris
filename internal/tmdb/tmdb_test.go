@@ -84,3 +84,35 @@ func TestOtherServer(t *testing.T) {
 		t.Errorf("%+v", c)
 	}
 }
+
+func TestDetails(t *testing.T) {
+	var asked string
+	s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		asked = r.URL.Query().Get("append_to_response")
+		switch r.URL.Path {
+		case "/movie/1":
+			w.Write([]byte(`{"title":"Film","release_date":"1968-10-04","runtime":96,"poster_path":"/p.jpg","tagline":"T","overview":"O","vote_average":7.55,"vote_count":12,
+				"genres":[{"name":"Horror"},{"name":"Drama"}],"status":"Released","original_language":"en","external_ids":{"imdb_id":"tt1"},
+				"credits":{"cast":[{"name":"A","character":"B"}],"crew":[{"name":"W","job":"Screenplay"},{"name":"X","job":"Gaffer"},{"name":"D","job":"Director"}]},
+				"release_dates":{"results":[{"iso_3166_1":"GB","release_dates":[{"certification":"18"}]},{"iso_3166_1":"US","release_dates":[{"certification":""},{"certification":"R"}]}]}}`))
+		case "/tv/2":
+			w.Write([]byte(`{"name":"Show","first_air_date":"2001-01-01","number_of_episodes":9,"seasons":[{"season_number":1}],"created_by":[{"name":"C"}],"poster_path":"http://x/p.png",
+				"content_ratings":{"results":[{"iso_3166_1":"US","rating":"TV-14"}]}}`))
+		default:
+			w.Write([]byte(`{"title":"Bare"}`))
+		}
+	}))
+	defer s.Close()
+	c := Client{Base: s.URL, HTTP: http.DefaultClient}
+	d, err := c.Details(t.Context(), Movie, 1)
+	if err != nil || d.Name() != "Film (1968)" || d.IMDB != "tt1" || d.Minutes != 96 || d.Poster != posters+"/p.jpg" || d.Score != 76 || d.Rated != "R" ||
+		len(d.Genres) != 2 || len(d.Makers) != 2 || d.Makers[0].Name != "D" || d.Cast[0].Role != "B" || !strings.Contains(asked, "release_dates") {
+		t.Errorf("%+v %v", d, err)
+	}
+	if d, err = c.Details(t.Context(), TV, 2); err != nil || d.Rated != "TV-14" || d.Episodes != 9 || d.Makers[0].Role != "Creator" || len(d.Seasons) != 1 || d.Poster != "http://x/p.png" || !strings.Contains(asked, "content_ratings") {
+		t.Errorf("%+v %v", d, err)
+	}
+	if d, err = c.Details(t.Context(), Movie, 3); err != nil || d.Title != "Bare" || d.Poster != "" || d.Score != 0 {
+		t.Errorf("%+v %v", d, err)
+	}
+}

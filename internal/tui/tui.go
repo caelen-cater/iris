@@ -4,6 +4,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
+	"os"
 	"path/filepath"
 	"slices"
 	"strconv"
@@ -13,11 +15,13 @@ import (
 
 	"charm.land/bubbles/v2/textinput"
 	tea "charm.land/bubbletea/v2"
+	"github.com/charmbracelet/colorprofile"
 
 	"github.com/caelen-cater/iris/internal/config"
 	"github.com/caelen-cater/iris/internal/doctor"
 	"github.com/caelen-cater/iris/internal/hook"
 	"github.com/caelen-cater/iris/internal/job"
+	"github.com/caelen-cater/iris/internal/poster"
 	"github.com/caelen-cater/iris/internal/queue"
 	"github.com/caelen-cater/iris/internal/service"
 	"github.com/caelen-cater/iris/internal/tmdb"
@@ -35,13 +39,16 @@ const (
 	settings
 	damaged
 	health
-	profiles
+	profile
+	details
 )
 
 type row struct {
 	title, detail string
 	bad           bool
 	act           func() tea.Cmd
+	// Change it with the left and right keys
+	turn func(by int)
 }
 
 type prompt struct {
@@ -66,7 +73,7 @@ type model struct {
 	newDoctor func(config.Config) (*doctor.Doctor, error)
 	updates   update.Client
 	newer     string
-	profile   string
+	using     string
 	hooks     *hook.Runner
 	// Last hook warning shown
 	warned string
@@ -82,6 +89,10 @@ type model struct {
 	broken    []job.Damaged
 	results   []doctor.Result
 	picked    int
+	sheet     *sheet
+	pages     []page
+	way       poster.Way
+	few       bool // Only 256 colours
 	items     []queue.Item
 	held      bool // Whole queue is paused
 	installed bool
@@ -100,10 +111,6 @@ type (
 	workerMsg struct{ err error }
 	foundMsg  struct {
 		ms  []tmdb.Media
-		err error
-	}
-	showMsg struct {
-		m   tmdb.Media
 		err error
 	}
 	brokenMsg struct {
@@ -130,7 +137,7 @@ func Run(ctx context.Context, version, profile string, hooks *hook.Runner) error
 	if err != nil {
 		return err
 	}
-	m.profile, m.hooks = profile, hooks
+	m.using, m.hooks = profile, hooks
 	// Printing would break up the screen
 	warn := hooks.Swap(nil)
 	defer hooks.Swap(warn)
@@ -160,7 +167,7 @@ func newModel(ctx context.Context, version string, nr func(config.Config, func(j
 	in := textinput.New()
 	in.Prompt = ""
 	in.Focus()
-	m := &model{ctx: ctx, version: version, cfg: c, q: q, newRunner: nr, newDoctor: doctor.New, updates: u, in: in, speeds: map[string]speed{}, w: 80, h: 24}
+	m := &model{ctx: ctx, version: version, cfg: c, q: q, newRunner: nr, newDoctor: doctor.New, updates: u, in: in, speeds: map[string]speed{}, way: poster.Detect(os.Getenv), w: 80, h: 24}
 	m.reset()
 	// Skip a warning from before this opened
 	s, _ := worker.Current()
@@ -238,7 +245,7 @@ func (m *model) reset() {
 }
 
 func (m *model) open(s screen) tea.Cmd {
-	m.at, m.cur = s, 0
+	m.at, m.cur, m.pages = s, 0, nil
 	m.reset()
 	return nil
 }
@@ -258,60 +265,84 @@ func (m *model) prompt(label, value string, secret bool, done func(string) tea.C
 }
 
 func (m *model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
+	cmd := m.handle(msg)
+	return m, tea.Batch(cmd, m.arrange())
+}
+
+func (m *model) handle(msg tea.Msg) tea.Cmd {
 	switch msg := msg.(type) {
 	case tea.WindowSizeMsg:
 		m.w, m.h = msg.Width, msg.Height
-		return m, nil
+		// Everything gets drawn again, so the poster has to be too
+		if m.sheet != nil && m.way == poster.ITerm {
+			m.sheet.cw = 0
+		}
+		return nil
+	case tea.ColorProfileMsg:
+		m.few = msg.Profile < colorprofile.TrueColor
+		return nil
 	case tickMsg:
 		m.refresh()
 		m.cur = max(0, min(m.cur, len(m.rows())-1))
-		return m, tick()
+		return tick()
 	case workerMsg:
 		m.mine = false
 		if m.ctx.Err() != nil {
-			return m, nil
+			return nil
 		}
 		// Take over if the other worker goes away
-		return m, tea.Tick(3*time.Second, func(time.Time) tea.Msg { return retryMsg{} })
+		return tea.Tick(3*time.Second, func(time.Time) tea.Msg { return retryMsg{} })
 	case retryMsg:
 		if m.mine {
-			return m, nil
+			return nil
 		}
-		return m, m.work()
+		return m.work()
 	case foundMsg:
 		m.busy = ""
 		if msg.err != nil {
 			m.fail(msg.err)
-			return m, nil
+			return nil
 		}
 		m.found = msg.ms
-		return m, m.open(results)
-	case showMsg:
+		return m.open(results)
+	case detailsMsg:
 		m.busy = ""
 		if msg.err != nil {
 			m.fail(msg.err)
-			return m, nil
+			return nil
 		}
-		m.seasons(msg.m)
-		return m, nil
+		return m.show(msg.d)
+	case posterMsg:
+		if m.sheet != nil && m.sheet.Poster == msg.from {
+			m.sheet.img, m.sheet.gone = msg.img, msg.img == nil
+		}
+		return nil
+	case paintMsg:
+		if m.onSheet() && m.sheet.cw == msg.cw && m.sheet.ch == msg.ch {
+			return tea.Raw(poster.SendITerm(m.sheet.img, 2, 2, msg.cw, msg.ch))
+		}
+		return nil
+	case listMsg:
+		m.busy = ""
+		return m.push(msg.title, func() []row { return msg.rows })
 	case brokenMsg:
 		m.busy = ""
 		if msg.err != nil {
 			m.fail(msg.err)
-			return m, nil
+			return nil
 		}
 		m.broken = msg.ds
 		if len(msg.ds) == 0 {
 			m.say("No damaged files")
-			return m, nil
+			return nil
 		}
-		return m, m.open(damaged)
+		return m.open(damaged)
 	case healthMsg:
 		m.busy, m.results = "", msg
-		return m, m.open(health)
+		return m.open(health)
 	case newerMsg:
 		m.newer = string(msg)
-		return m, nil
+		return nil
 	case updatedMsg:
 		m.busy = ""
 		switch {
@@ -323,7 +354,7 @@ func (m *model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		default:
 			m.say(m.version + " is the latest version")
 		}
-		return m, nil
+		return nil
 	case doneMsg:
 		m.busy = ""
 		m.refresh()
@@ -332,13 +363,13 @@ func (m *model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		} else {
 			m.say(msg.note)
 		}
-		return m, nil
+		return nil
 	case tea.KeyPressMsg:
-		return m, m.key(msg)
+		return m.key(msg)
 	}
 	var cmd tea.Cmd
 	m.in, cmd = m.in.Update(msg)
-	return m, cmd
+	return cmd
 }
 
 type retryMsg struct{}
@@ -349,13 +380,24 @@ func (m *model) key(k tea.KeyPressMsg) tea.Cmd {
 	case "ctrl+c":
 		return tea.Quit
 	case "esc":
-		if m.ask != nil || m.in.Value() != "" {
+		if m.ask != nil {
+			m.reset()
+			return nil
+		}
+		if m.in.Value() != "" {
 			m.reset()
 			m.cur = 0
 			return nil
 		}
-		if m.at == item {
+		switch {
+		case len(m.pages) > 0:
+			return m.back()
+		case m.at == item:
 			return m.open(queued)
+		case m.at == details:
+			m.open(results)
+			m.cur = max(slices.IndexFunc(m.found, func(x tmdb.Media) bool { return x.Kind == m.sheet.Kind && x.ID == m.sheet.ID }), 0)
+			return nil
 		}
 		return m.open(home)
 	case "up", "ctrl+p":
@@ -364,6 +406,11 @@ func (m *model) key(k tea.KeyPressMsg) tea.Cmd {
 	case "down", "ctrl+n":
 		m.cur = max(min(m.cur+1, len(m.rows())-1), 0)
 		return nil
+	case "left", "right":
+		if rows := m.rows(); m.ask == nil && m.in.Value() == "" && m.cur < len(rows) && rows[m.cur].turn != nil {
+			rows[m.cur].turn(map[string]int{"left": -1, "right": 1}[k.String()])
+			return nil
+		}
 	case "tab":
 		if rows := m.rows(); m.typing() && m.cur < len(rows) {
 			m.in.SetValue(rows[m.cur].title)
@@ -376,7 +423,7 @@ func (m *model) key(k tea.KeyPressMsg) tea.Cmd {
 	before := m.in.Value()
 	var cmd tea.Cmd
 	m.in, cmd = m.in.Update(k)
-	if m.in.Value() != before {
+	if m.ask == nil && m.in.Value() != before {
 		m.cur = 0
 	}
 	return cmd
@@ -403,6 +450,8 @@ func (m *model) enter() tea.Cmd {
 // Typing a command
 func (m *model) typing() bool { return m.ask == nil && strings.HasPrefix(m.in.Value(), "/") }
 
+const about = "Keys, quality, folders and more"
+
 func (m *model) commands() []row {
 	command, title, _ := strings.Cut(m.in.Value(), " ")
 	title = strings.TrimSpace(title)
@@ -414,8 +463,8 @@ func (m *model) commands() []row {
 		{title: "/check", detail: "Look for damaged files, add a title to only check that", act: func() tea.Cmd { return m.check(title) }},
 		{title: "/doctor", detail: "Test your settings, accounts and worker", act: m.checkUp},
 		{title: "/worker", detail: "Turn the background worker on or off", act: m.toggleWorker},
-		{title: "/profile", detail: "Switch between your saved sets of settings", act: func() tea.Cmd { return m.open(profiles) }},
-		{title: "/settings", detail: "Keys, quality, proxy and folders", act: func() tea.Cmd { return m.open(settings) }},
+		{title: "/profile", detail: "Switch between your saved sets of settings", act: func() tea.Cmd { return m.open(profile) }},
+		{title: "/settings", detail: about, act: func() tea.Cmd { return m.open(settings) }},
 		{title: "/update", detail: "Get the latest version of Iris", act: m.update},
 		{title: "/home", detail: "Back to the start", act: func() tea.Cmd { return m.open(home) }},
 		{title: "/quit", detail: "Leave Iris", act: func() tea.Cmd { return tea.Quit }},
@@ -427,13 +476,18 @@ func (m *model) title() string {
 	if m.typing() {
 		return ""
 	}
-	return map[screen]string{results: "Results", queued: "Queue", settings: "Settings", damaged: "Damaged files", health: "Checks", profiles: "Profiles"}[m.at]
+	if n := len(m.pages); n > 0 {
+		return m.pages[n-1].title
+	}
+	return map[screen]string{results: "Results", queued: "Queue", settings: "Settings", damaged: "Damaged files", health: "Checks", profile: "Profiles"}[m.at]
 }
 
 func (m *model) empty() string {
 	switch {
 	case m.typing():
 		return "No command like that"
+	case len(m.pages) > 0:
+		return "Nothing here"
 	case m.at == results:
 		return "Nothing found"
 	case m.at == queued:
@@ -446,8 +500,13 @@ func (m *model) rows() []row {
 	if m.typing() {
 		return m.commands()
 	}
+	if n := len(m.pages); n > 0 {
+		return m.pages[n-1].rows()
+	}
 	var out []row
 	switch m.at {
+	case details:
+		return m.sheetRows()
 	case home:
 		if len(m.cfg.Missing()) > 0 {
 			return []row{
@@ -464,7 +523,7 @@ func (m *model) rows() []row {
 			{title: "Fill missing episodes", detail: "For every show you have", act: m.fillGaps},
 			{title: "Check for damaged files", detail: m.cfg.DownloadDir, act: func() tea.Cmd { return m.check("") }},
 			{title: "Background worker", detail: bg, act: m.toggleWorker},
-			{title: "Settings", detail: "Keys, quality, proxy and folders", act: func() tea.Cmd { return m.open(settings) }},
+			{title: "Settings", detail: about, act: func() tea.Cmd { return m.open(settings) }},
 		}
 		if m.newer != "" {
 			out = append(out, row{title: "Update Iris", detail: m.newer + " is out, you have " + m.version, act: m.update})
@@ -533,16 +592,7 @@ func (m *model) rows() []row {
 			{title: "Back", act: func() tea.Cmd { return m.open(queued) }},
 		}...)
 	case settings:
-		for _, f := range m.cfg.Fields() {
-			v := f.Show(m.cfg)
-			if v == "" {
-				v = "Not set"
-			}
-			out = append(out, row{title: f.Key, detail: v, act: func() tea.Cmd { m.edit(f, func() tea.Cmd { return nil }); return nil }})
-		}
-		if len(m.cfg.Mirrors) == 0 {
-			out = append(out, row{title: "mirrors", detail: "Send finished files somewhere else with: iris mirrors add <name>"})
-		}
+		return m.settingRows()
 	case health:
 		for _, r := range m.results {
 			d := r.Detail
@@ -551,20 +601,10 @@ func (m *model) rows() []row {
 			}
 			out = append(out, row{title: r.Check, detail: d, bad: r.State == doctor.Fail})
 		}
-	case profiles:
-		pick := func(n string) func() tea.Cmd {
-			return func() tea.Cmd {
-				m.profile = n
-				if n == "" {
-					n = "your normal settings"
-				}
-				m.say("Using " + n + " for what you add next")
-				return m.open(home)
-			}
-		}
-		out = append(out, row{title: "Normal", detail: "Your settings as they are", act: pick("")})
+	case profile:
+		out = append(out, row{title: "Normal", detail: "Your settings as they are", act: m.use("")})
 		for _, n := range m.cfg.ProfileNames() {
-			out = append(out, row{title: n, detail: m.cfg.Describe(n), act: pick(n)})
+			out = append(out, row{title: n, detail: m.cfg.Describe(n), act: m.use(n)})
 		}
 		if len(out) == 1 {
 			out[0].detail += ". Make a profile with: iris config set quality 1080p --profile laptop"
@@ -623,6 +663,12 @@ func describe(it queue.Item) string {
 	if it.Profile != "" {
 		d += ", " + it.Profile + " profile"
 	}
+	if it.Quality != "" {
+		d += ", " + it.Quality
+	}
+	for _, k := range slices.Sorted(maps.Keys(it.Settings)) {
+		d += ", " + strings.ToLower(names[k]) + " " + or(it.Settings[k], "any")
+	}
 	if it.Seasons != "" {
 		d += ", season " + it.Seasons
 	}
@@ -649,6 +695,10 @@ func (m *model) setUp() tea.Cmd {
 		m.fail(err)
 		return nil
 	}
+	if f.Key == "services" {
+		m.addService(func(string) tea.Cmd { return m.setUp() })
+		return nil
+	}
 	m.edit(f, m.setUp)
 	return nil
 }
@@ -658,11 +708,8 @@ func (m *model) edit(f config.Field, next func() tea.Cmd) {
 	if f.Secret && value != "" {
 		label, value = f.Help+", Enter keeps it and - clears it", ""
 	}
-	if f.Key == "services" {
-		label, value = "Stremio add-on URL to add, - clears them all", ""
-	}
 	m.prompt(label, value, f.Secret, func(v string) tea.Cmd {
-		if (f.Secret || f.Key == "services") && v == "" {
+		if f.Secret && v == "" {
 			m.reset()
 			return nil
 		}
@@ -670,25 +717,10 @@ func (m *model) edit(f config.Field, next func() tea.Cmd) {
 			v = ""
 		}
 		key := m.cfg.SearchKey
-		// Reload so changes made elsewhere aren't lost
-		c, err := config.Load()
-		if f.Key == "services" && v != "" {
-			v = strings.Join(append(c.Services, v), " ")
-		}
-		if err == nil {
-			err = f.Set(&c, v)
-		}
-		if err == nil {
-			err = c.Save()
-		}
-		if err != nil {
-			m.fail(err)
+		if !m.change("Saved "+f.Key, func(c *config.Config) error { return f.Set(c, v) }) {
 			return nil
 		}
-		m.cfg = c
-		m.reset()
-		m.say("Saved " + f.Key)
-		if f.Key == "search_url" && key != "" && c.SearchKey == "" {
+		if f.Key == "search_url" && key != "" && m.cfg.SearchKey == "" {
 			m.say("Saved search_url and removed search_key, because it was for the old server")
 		}
 		if f.Key == "parallel" && m.stop != nil {
@@ -699,7 +731,7 @@ func (m *model) edit(f config.Field, next func() tea.Cmd) {
 }
 
 func (m *model) runner() *job.Runner {
-	c, err := m.cfg.With(m.profile)
+	c, err := m.cfg.With(m.using)
 	if err != nil {
 		m.fail(err)
 		return nil
@@ -726,47 +758,6 @@ func (m *model) search(q string) tea.Cmd {
 	}
 }
 
-func (m *model) choose(x tmdb.Media) tea.Cmd {
-	if x.Kind == tmdb.Movie {
-		m.add(x, queue.Item{})
-		return nil
-	}
-	r := m.runner()
-	if r == nil {
-		return nil
-	}
-	m.busy = "Getting seasons"
-	return func() tea.Msg {
-		full, err := r.TMDB.Get(m.ctx, x.Kind, x.ID)
-		return showMsg{full, err}
-	}
-}
-
-func (m *model) seasons(x tmdb.Media) {
-	last := 0
-	for _, n := range x.Seasons {
-		last = max(last, n)
-	}
-	m.prompt(fmt.Sprintf("Which seasons of %s? 1 to %d, Enter for all", x.Title, last), "", false, func(v string) tea.Cmd {
-		got, err := job.Select("season", v, x.Seasons)
-		if err != nil {
-			m.fail(err)
-			return nil
-		}
-		it := queue.Item{Seasons: v}
-		if v == "" || len(got) != 1 {
-			m.add(x, it)
-			return nil
-		}
-		m.prompt(fmt.Sprintf("Which episodes of season %d? Enter for all", got[0]), "", false, func(e string) tea.Cmd {
-			it.Episodes = e
-			m.add(x, it)
-			return nil
-		})
-		return nil
-	})
-}
-
 func (m *model) add(x tmdb.Media, it queue.Item) {
 	if err := m.put(x, it); err != nil {
 		m.fail(fmt.Errorf("%s is %w", x.Name(), err))
@@ -778,7 +769,7 @@ func (m *model) add(x tmdb.Media, it queue.Item) {
 }
 
 func (m *model) put(x tmdb.Media, it queue.Item) error {
-	it.Kind, it.TMDB, it.Title, it.Profile = x.Kind, x.ID, x.Name(), m.profile
+	it.Kind, it.TMDB, it.Title = x.Kind, x.ID, x.Name()
 	_, err := m.q.Add(it)
 	if err == nil {
 		m.hooks.Fire(it.Hook(x))
@@ -802,7 +793,7 @@ func (m *model) fillGaps() tea.Cmd {
 			if err != nil {
 				return doneMsg{err: err}
 			}
-			if err := m.put(x, queue.Item{}); err != nil && !errors.Is(err, queue.ErrQueued) {
+			if err := m.put(x, queue.Item{Profile: m.using}); err != nil && !errors.Is(err, queue.ErrQueued) {
 				return doneMsg{err: err}
 			}
 		}
@@ -836,7 +827,7 @@ func (m *model) update() tea.Cmd {
 }
 
 func (m *model) check(title string) tea.Cmd {
-	c, err := m.cfg.With(m.profile)
+	c, err := m.cfg.With(m.using)
 	if err != nil {
 		m.fail(err)
 		return nil

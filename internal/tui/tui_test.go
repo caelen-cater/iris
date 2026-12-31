@@ -5,6 +5,8 @@ import (
 	"crypto/sha256"
 	"encoding/binary"
 	"fmt"
+	"image"
+	"image/png"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -21,6 +23,7 @@ import (
 	"github.com/caelen-cater/iris/internal/doctor"
 	"github.com/caelen-cater/iris/internal/hook"
 	"github.com/caelen-cater/iris/internal/job"
+	"github.com/caelen-cater/iris/internal/poster"
 	"github.com/caelen-cater/iris/internal/queue"
 	"github.com/caelen-cater/iris/internal/tmdb"
 	"github.com/caelen-cater/iris/internal/worker"
@@ -40,7 +43,9 @@ func newTest(t *testing.T) (*model, string) {
 		case p == "/3/search/multi":
 			w.Write([]byte(`{"results":[{"id":1,"media_type":"movie","title":"Film","release_date":"1960-01-01"},{"id":2,"media_type":"tv","name":"Show"}]}`))
 		case p == "/3/movie/1":
-			w.Write([]byte(`{"title":"Film","release_date":"1960-01-01","external_ids":{"imdb_id":"tt1"}}`))
+			w.Write([]byte(`{"title":"Film","release_date":"1960-01-01","runtime":96,"poster_path":"` + s.URL + `/poster","tagline":"Be afraid","overview":"` + strings.Repeat("Some people in a house. ", 12) + `","vote_average":7.6,"vote_count":1234,"genres":[{"name":"Horror"}],"external_ids":{"imdb_id":"tt1"},"credits":{"cast":[{"name":"An Actor","character":"Ben"}],"crew":[{"name":"A Director","job":"Director"}]}}`))
+		case p == "/poster":
+			png.Encode(w, image.NewRGBA(image.Rect(0, 0, 200, 300)))
 		case p == "/3/tv/2":
 			w.Write([]byte(`{"name":"Show","seasons":[{"season_number":1},{"season_number":2}],"external_ids":{"imdb_id":"tt2"}}`))
 		case strings.HasSuffix(p, ".json"):
@@ -88,8 +93,14 @@ func press(m *model, keys ...string) {
 		switch k {
 		case "enter":
 			_, cmd = m.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
+		case "up":
+			_, cmd = m.Update(tea.KeyPressMsg{Code: tea.KeyUp})
 		case "down":
 			_, cmd = m.Update(tea.KeyPressMsg{Code: tea.KeyDown})
+		case "right":
+			_, cmd = m.Update(tea.KeyPressMsg{Code: tea.KeyRight})
+		case "left":
+			_, cmd = m.Update(tea.KeyPressMsg{Code: tea.KeyLeft})
 		case "esc":
 			_, cmd = m.Update(tea.KeyPressMsg{Code: tea.KeyEscape})
 		default:
@@ -97,11 +108,23 @@ func press(m *model, keys ...string) {
 				m.Update(tea.KeyPressMsg{Code: r, Text: string(r)})
 			}
 		}
-		if cmd != nil {
-			if msg := cmd(); msg != nil {
-				m.Update(msg)
-			}
+		run(m, cmd)
+	}
+}
+
+func run(m *model, cmd tea.Cmd) {
+	if cmd == nil {
+		return
+	}
+	switch msg := cmd().(type) {
+	case nil:
+	case tea.BatchMsg:
+		for _, c := range msg {
+			run(m, c)
 		}
+	default:
+		_, next := m.Update(msg)
+		run(m, next)
 	}
 }
 
@@ -148,12 +171,16 @@ func TestFirstRun(t *testing.T) {
 func TestSearchAndDownload(t *testing.T) {
 	m, url := newTest(t)
 	setUp(t, m, url)
-	press(m, "film", "enter", "enter")
-	press(m, "show", "enter", "down", "enter", "3", "enter")
+	press(m, "film", "enter", "enter", "enter")
+	press(m, "show", "enter", "down", "enter", "down", "enter", "3", "enter")
 	if !m.bad {
 		t.Error("season 3 doesn't exist")
 	}
-	press(m, "esc", "show", "enter", "down", "enter", "1", "enter", "2-3", "enter")
+	press(m, "esc", "enter", "1", "enter", "down", "enter", "2-3", "enter")
+	if s := m.render(); !strings.Contains(s, "Season 1, episode 2-3") {
+		t.Error(s)
+	}
+	press(m, "up", "up", "enter")
 	items, _ := m.q.Items()
 	if len(items) != 2 || items[0].TMDB != 1 || items[1].Seasons != "1" || items[1].Episodes != "2-3" {
 		t.Fatalf("%+v", items)
@@ -183,6 +210,9 @@ func TestFitsAnyWindow(t *testing.T) {
 		m.items = append(m.items, queue.Item{ID: i, Title: strings.Repeat("Long title 日本 ", 12), State: queue.Failed, Error: strings.Repeat("reason ", 30)})
 	}
 	m.found = []tmdb.Media{{Kind: tmdb.Movie, Title: strings.Repeat("x", 300)}}
+	big := &sheet{Details: tmdb.Details{Media: tmdb.Media{Kind: tmdb.TV, Title: strings.Repeat("Name 日本 ", 40), Year: "1999", Seasons: []int{0, 1, 2}}, Poster: "x", Tagline: strings.Repeat("tag ", 90),
+		Overview: strings.Repeat("words 日本 ", 200), Score: 45, Votes: 9, Genres: []string{strings.Repeat("genre ", 50)}, Makers: []tmdb.Person{{Name: strings.Repeat("maker ", 50)}},
+		Cast: []tmdb.Person{{Name: strings.Repeat("cast ", 50)}}}, set: map[string]string{}, img: &poster.Picture{RGBA: image.NewRGBA(image.Rect(0, 0, 342, 513))}}
 	m.up = true
 	m.state = worker.State{Active: []worker.Active{
 		{Label: strings.Repeat("Some Show S01E01 ", 9), Status: job.Fetching, Done: 5, Total: 10, Quality: "1080p"},
@@ -190,8 +220,9 @@ func TestFitsAnyWindow(t *testing.T) {
 	}}
 	for _, size := range [][2]int{{289, 80}, {120, 40}, {80, 24}, {60, 22}, {50, 15}, {30, 9}, {10, 3}} {
 		m.w, m.h = size[0], size[1]
-		for s := home; s <= health; s++ {
-			m.at, m.cur = s, 20
+		for s := home; s <= details; s++ {
+			m.at, m.cur, m.sheet = s, 20, big
+			run(m, m.arrange())
 			out := m.render()
 			if n := strings.Count(out, "\n") + 1; n > m.h {
 				t.Errorf("%v screen %d is %d lines", size, s, n)
@@ -235,7 +266,7 @@ func TestProfile(t *testing.T) {
 	if s := m.render(); !strings.Contains(s, "tv profile") {
 		t.Error(s)
 	}
-	press(m, "film", "enter", "enter")
+	press(m, "film", "enter", "enter", "enter")
 	if items, _ := m.q.Items(); len(items) != 1 || items[0].Profile != "tv" {
 		t.Errorf("%+v", items)
 	}
@@ -248,7 +279,7 @@ func TestHooks(t *testing.T) {
 	m.cfg.Hooks = map[string][]string{"added": {"echo $IRIS_TITLE > " + log + "; exit 1"}}
 	m.cfg.Save()
 	m.hooks = hook.New(nil)
-	press(m, "film", "enter", "enter")
+	press(m, "film", "enter", "enter", "enter")
 	m.hooks.Wait()
 	if b, _ := os.ReadFile(log); string(b) != "Film\n" {
 		t.Errorf("%q", b)
@@ -262,7 +293,7 @@ func TestHooks(t *testing.T) {
 func TestPause(t *testing.T) {
 	m, url := newTest(t)
 	setUp(t, m, url)
-	press(m, "film", "enter", "enter")
+	press(m, "film", "enter", "enter", "enter")
 	press(m, "/pause", "enter")
 	if s := m.render(); !strings.Contains(s, "Resume everything") || !strings.Contains(s, "Paused") {
 		t.Error(s)
@@ -299,5 +330,123 @@ func TestCheckOneTitle(t *testing.T) {
 	press(m, "esc", "/check three", "enter")
 	if !m.bad || !strings.Contains(m.render(), "three") {
 		t.Error(m.render())
+	}
+}
+
+func TestDetailsPage(t *testing.T) {
+	m, url := newTest(t)
+	setUp(t, m, url)
+	m.w, m.h = 110, 34
+	press(m, "film", "enter", "enter")
+	s := m.render()
+	for _, want := range []string{"Film (1960)", "Horror", "1h 36m", "76%", "1234 votes", "Be afraid", "Some people in a house", "A Director (Director)", "An Actor (Ben)", "Download", "Quality", "best", "Save to", m.cfg.DownloadDir, "48;2;0;0;0"} {
+		if !strings.Contains(s, want) {
+			t.Errorf("no %q in\n%s", want, s)
+		}
+	}
+	if items, _ := m.q.Items(); len(items) != 0 {
+		t.Error("started before asking")
+	}
+	// Change some things for this one
+	press(m, "down", "right", "right", "down", "enter", "dv, hdr10", "enter", "down", "enter", "nonsense", "enter")
+	if !m.bad || m.ask == nil {
+		t.Error("took a codec that doesn't exist")
+	}
+	press(m, "esc")
+	if s := m.render(); !strings.Contains(s, "1080p, only for this") || !strings.Contains(s, "dv, hdr10, only for this") {
+		t.Error(s)
+	}
+	press(m, "up", "up", "up", "enter")
+	items, _ := m.q.Items()
+	if len(items) != 1 || items[0].Quality != "1080p" || len(items[0].Settings) != 1 || items[0].Settings["hdr"] != "dv, hdr10" {
+		t.Fatalf("%+v", items)
+	}
+	if m.cfg.Quality != "best" || m.cfg.HDR != "" {
+		t.Error("changed the normal settings")
+	}
+	press(m, "/queue", "enter")
+	m.refresh()
+	if s := m.render(); !strings.Contains(s, "1080p, hdr dv, hdr10") {
+		t.Error(s)
+	}
+}
+
+func TestPreview(t *testing.T) {
+	m, url := newTest(t)
+	setUp(t, m, url)
+	press(m, "film", "enter", "enter")
+	for range len(m.rows()) - 1 {
+		press(m, "down")
+	}
+	press(m, "enter")
+	if s := m.render(); !strings.Contains(s, "What you'd get") || !strings.Contains(s, "720p") || !strings.Contains(s, "Film (1960) [1].mp4") {
+		t.Errorf("%s\n%s", m.note, s)
+	}
+	if left, _ := os.ReadDir(m.cfg.DownloadDir); len(left) != 0 {
+		t.Error("downloaded something")
+	}
+	press(m, "esc")
+	if s := m.render(); !strings.Contains(s, "See what you'd get") || !strings.Contains(s, "76%") {
+		t.Error(s)
+	}
+	press(m, "esc")
+	if m.at != results || m.cur != 0 {
+		t.Error("should go back to the results")
+	}
+}
+
+func TestPosterInRealPictures(t *testing.T) {
+	for way, want := range map[poster.Way]string{poster.Kitty: "a=T", poster.ITerm: "]1337;File="} {
+		m, url := newTest(t)
+		setUp(t, m, url)
+		m.way = way
+		m.w, m.h = 100, 30
+		press(m, "film", "enter", "enter")
+		m.sheet.cw = 0
+		var sent []string
+		var follow func(tea.Cmd)
+		follow = func(c tea.Cmd) {
+			if c == nil {
+				return
+			}
+			switch msg := c().(type) {
+			case tea.BatchMsg:
+				for _, c := range msg {
+					follow(c)
+				}
+			case tea.RawMsg:
+				sent = append(sent, fmt.Sprint(msg.Msg))
+			case paintMsg:
+				_, next := m.Update(msg)
+				follow(next)
+			}
+		}
+		follow(m.arrange())
+		if len(sent) != 1 || !strings.Contains(sent[0], want) {
+			t.Errorf("sent %.80q", sent)
+		}
+		sent = nil
+		_, cmd := m.Update(tickMsg{})
+		if m.sheet.art == nil || cmd == nil {
+			t.Error("took it away")
+		}
+		_, cmd = m.Update(tea.KeyPressMsg{Code: tea.KeyEscape})
+		if m.sheet.art != nil || cmd == nil {
+			t.Error("left the poster on the screen")
+		}
+	}
+}
+
+func TestLongDetails(t *testing.T) {
+	m, url := newTest(t)
+	setUp(t, m, url)
+	why := strings.Repeat("a long reason ", 12) + "the end"
+	rows := []row{{title: "One", detail: why, bad: true}, {title: "Two", detail: why}}
+	for range 30 {
+		rows = append(rows, row{title: "x"})
+	}
+	m.push("Test", func() []row { return rows })
+	if s := m.render(); strings.Count(s, "the end") != 1 || !strings.Contains(s, " more") {
+		t.Error(s)
 	}
 }

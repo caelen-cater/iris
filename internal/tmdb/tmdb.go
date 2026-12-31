@@ -163,35 +163,149 @@ func (c Client) Search(ctx context.Context, query string) ([]Media, error) {
 	return out, nil
 }
 
-func (c Client) Get(ctx context.Context, kind Kind, id int) (Media, error) {
-	m := Media{Kind: kind, ID: id}
-	var r struct {
-		Title   string `json:"title"`
-		Name    string `json:"name"`
-		Date    string `json:"release_date"`
-		Aired   string `json:"first_air_date"`
-		Runtime int    `json:"runtime"`
-		Seasons []struct {
-			Number int `json:"season_number"`
-		} `json:"seasons"`
-		External struct {
-			IMDB string `json:"imdb_id"`
-		} `json:"external_ids"`
-	}
-	q := url.Values{"append_to_response": {"external_ids"}}
-	if err := c.get(ctx, "/"+string(kind)+"/"+strconv.Itoa(id), q, &r); err != nil {
-		return m, err
-	}
-	m.IMDB = r.External.IMDB
+// What films and shows have in common with their longer details
+type details struct {
+	Title   string `json:"title"`
+	Name    string `json:"name"`
+	Date    string `json:"release_date"`
+	Aired   string `json:"first_air_date"`
+	Runtime int    `json:"runtime"`
+	Seasons []struct {
+		Number int `json:"season_number"`
+	} `json:"seasons"`
+	External struct {
+		IMDB string `json:"imdb_id"`
+	} `json:"external_ids"`
+}
+
+func (r details) media(kind Kind, id int) Media {
+	m := Media{Kind: kind, ID: id, IMDB: r.External.IMDB}
 	if kind == Movie {
 		m.Title, m.Year, m.Minutes = r.Title, year(r.Date), r.Runtime
-		return m, nil
+		return m
 	}
 	m.Title, m.Year = r.Name, year(r.Aired)
 	for _, s := range r.Seasons {
 		m.Seasons = append(m.Seasons, s.Number)
 	}
-	return m, nil
+	return m
+}
+
+func (c Client) Get(ctx context.Context, kind Kind, id int) (Media, error) {
+	var r details
+	q := url.Values{"append_to_response": {"external_ids"}}
+	if err := c.get(ctx, "/"+string(kind)+"/"+strconv.Itoa(id), q, &r); err != nil {
+		return Media{Kind: kind, ID: id}, err
+	}
+	return r.media(kind, id), nil
+}
+
+// Details is everything shown before a download, empty where the server doesn't say
+type Details struct {
+	Media
+	Poster   string // Full address
+	Tagline  string
+	Overview string
+	Score    int // Out of 100, 0 for none
+	Votes    int
+	Genres   []string
+	Rated    string // Like PG-13
+	Released string
+	Status   string
+	Language string
+	Episodes int
+	Makers   []Person
+	Cast     []Person
+}
+
+type Person struct{ Name, Role string }
+
+const posters = "https://image.tmdb.org/t/p/w342"
+
+func (c Client) Details(ctx context.Context, kind Kind, id int) (Details, error) {
+	type name struct {
+		Name string `json:"name"`
+	}
+	var r struct {
+		details
+		Poster   string  `json:"poster_path"`
+		Tagline  string  `json:"tagline"`
+		Overview string  `json:"overview"`
+		Score    float64 `json:"vote_average"`
+		Votes    int     `json:"vote_count"`
+		Genres   []name  `json:"genres"`
+		Status   string  `json:"status"`
+		Language string  `json:"original_language"`
+		Episodes int     `json:"number_of_episodes"`
+		Creators []name  `json:"created_by"`
+		Credits  struct {
+			Cast []struct {
+				Name string `json:"name"`
+				Role string `json:"character"`
+			} `json:"cast"`
+			Crew []struct {
+				Name string `json:"name"`
+				Job  string `json:"job"`
+			} `json:"crew"`
+		} `json:"credits"`
+		Releases struct {
+			Results []struct {
+				Country string `json:"iso_3166_1"`
+				Dates   []struct {
+					Rated string `json:"certification"`
+				} `json:"release_dates"`
+			} `json:"results"`
+		} `json:"release_dates"`
+		Ratings struct {
+			Results []struct {
+				Country string `json:"iso_3166_1"`
+				Rated   string `json:"rating"`
+			} `json:"results"`
+		} `json:"content_ratings"`
+	}
+	extra := "external_ids,credits,release_dates"
+	if kind == TV {
+		extra = "external_ids,credits,content_ratings"
+	}
+	if err := c.get(ctx, "/"+string(kind)+"/"+strconv.Itoa(id), url.Values{"append_to_response": {extra}}, &r); err != nil {
+		return Details{}, err
+	}
+	d := Details{
+		Media: r.media(kind, id), Tagline: r.Tagline, Overview: r.Overview, Score: int(r.Score*10 + .5), Votes: r.Votes,
+		Released: r.Date + r.Aired, Status: r.Status, Language: r.Language, Episodes: r.Episodes, Poster: r.Poster,
+	}
+	if strings.HasPrefix(r.Poster, "/") {
+		d.Poster = posters + r.Poster
+	}
+	for _, g := range r.Genres {
+		d.Genres = append(d.Genres, g.Name)
+	}
+	for _, p := range r.Creators {
+		d.Makers = append(d.Makers, Person{p.Name, "Creator"})
+	}
+	for _, job := range []string{"Director", "Screenplay", "Writer", "Novel"} {
+		for _, p := range r.Credits.Crew {
+			if p.Job == job {
+				d.Makers = append(d.Makers, Person{p.Name, job})
+			}
+		}
+	}
+	for _, p := range r.Credits.Cast {
+		d.Cast = append(d.Cast, Person{p.Name, p.Role})
+	}
+	for _, x := range r.Releases.Results {
+		for _, y := range x.Dates {
+			if x.Country == "US" && d.Rated == "" {
+				d.Rated = y.Rated
+			}
+		}
+	}
+	for _, x := range r.Ratings.Results {
+		if x.Country == "US" {
+			d.Rated = x.Rated
+		}
+	}
+	return d, nil
 }
 
 func (c Client) Season(ctx context.Context, id, season int) ([]Episode, error) {
