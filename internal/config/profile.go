@@ -49,6 +49,22 @@ func (c Config) Change(settings map[string]string) (Config, error) {
 
 func (c Config) ProfileNames() []string { return slices.Sorted(maps.Keys(c.Profiles)) }
 
+// AddProfile makes one that's the same as normal until it's changed
+func (c *Config) AddProfile(name string) error {
+	if name == "" || strings.ContainsAny(name, " \t\n") {
+		return errors.New("a profile needs a name without spaces")
+	}
+	if _, ok := c.Profiles[name]; ok {
+		return fmt.Errorf("there's already a profile called %s", name)
+	}
+	c.Profiles = maps.Clone(c.Profiles)
+	if c.Profiles == nil {
+		c.Profiles = map[string]map[string]any{}
+	}
+	c.Profiles[name] = map[string]any{}
+	return nil
+}
+
 // Describe a profile on one line
 func (c Config) Describe(name string) string {
 	var out []string

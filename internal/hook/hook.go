@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/caelen-cater/iris/internal/config"
+	"github.com/caelen-cater/iris/internal/library"
 	"github.com/caelen-cater/iris/internal/tmdb"
 )
 
@@ -36,6 +37,25 @@ type Details struct {
 
 func For(m tmdb.Media) Details {
 	return Details{Title: m.Title, Year: m.Year, Type: string(m.Kind), TMDB: m.ID}
+}
+
+// Example makes up details for a test
+func Example(c config.Config, event string) Details {
+	if event == "queue-finished" {
+		return Details{Event: event}
+	}
+	m := tmdb.Media{Kind: tmdb.TV, ID: 1234, Title: "Example Show", Year: "2020"}
+	d := For(m)
+	d.Event, d.Season, d.Episode = event, "1", "2"
+	if event == "added" {
+		return d
+	}
+	d.Quality, d.Size = "1080p", 1_500_000_000
+	d.File = library.EpisodePath(c.DownloadDir, m, tmdb.Episode{Season: 1, Number: 2, Name: "Example Episode"}) + ".mkv"
+	if event == "failed" {
+		d.Error = "this is only a test"
+	}
+	return d
 }
 
 func (d Details) vars() [][2]string {

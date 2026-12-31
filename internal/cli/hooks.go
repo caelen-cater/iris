@@ -14,8 +14,6 @@ import (
 
 	"github.com/caelen-cater/iris/internal/config"
 	"github.com/caelen-cater/iris/internal/hook"
-	"github.com/caelen-cater/iris/internal/library"
-	"github.com/caelen-cater/iris/internal/tmdb"
 )
 
 // Hooks can print warnings at the same time as a command
@@ -86,7 +84,7 @@ func (a *app) hookCommands() *cobra.Command {
 				bad := false
 				for _, command := range cfg.Hooks[args[0]] {
 					start := time.Now()
-					out, err := hook.Run(cfg, command, example(cfg, args[0]))
+					out, err := hook.Run(cfg, command, hook.Example(cfg, args[0]))
 					took := time.Since(start).Round(time.Millisecond)
 					bad = bad || err != nil
 					if a.json {
@@ -113,23 +111,4 @@ func (a *app) hookCommands() *cobra.Command {
 			}},
 	)
 	return c
-}
-
-// Make up details for a test
-func example(c config.Config, event string) hook.Details {
-	if event == "queue-finished" {
-		return hook.Details{Event: event}
-	}
-	m := tmdb.Media{Kind: tmdb.TV, ID: 1234, Title: "Example Show", Year: "2020"}
-	d := hook.For(m)
-	d.Event, d.Season, d.Episode = event, "1", "2"
-	if event == "added" {
-		return d
-	}
-	d.Quality, d.Size = "1080p", 1_500_000_000
-	d.File = library.EpisodePath(c.DownloadDir, m, tmdb.Episode{Season: 1, Number: 2, Name: "Example Episode"}) + ".mkv"
-	if event == "failed" {
-		d.Error = "this is only a test"
-	}
-	return d
 }

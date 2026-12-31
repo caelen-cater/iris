@@ -325,6 +325,9 @@ func (m *model) handle(msg tea.Msg) tea.Cmd {
 	case listMsg:
 		m.busy = ""
 		return m.push(msg.title, func() []row { return msg.rows })
+	case mirrorMsg:
+		m.busy = ""
+		return m.tried(msg)
 	case brokenMsg:
 		m.busy = ""
 		if msg.err != nil {
@@ -450,7 +453,7 @@ func (m *model) enter() tea.Cmd {
 // Typing a command
 func (m *model) typing() bool { return m.ask == nil && strings.HasPrefix(m.in.Value(), "/") }
 
-const about = "Keys, quality, folders and more"
+const about = "Keys, quality, hooks, mirrors, folders and more"
 
 func (m *model) commands() []row {
 	command, title, _ := strings.Cut(m.in.Value(), " ")
@@ -465,6 +468,10 @@ func (m *model) commands() []row {
 		{title: "/worker", detail: "Turn the background worker on or off", act: m.toggleWorker},
 		{title: "/profile", detail: "Switch between your saved sets of settings", act: func() tea.Cmd { return m.open(profile) }},
 		{title: "/settings", detail: about, act: func() tea.Cmd { return m.open(settings) }},
+		{title: "/services", detail: "Where Iris looks for media", act: m.under(m.services)},
+		{title: "/hooks", detail: "Commands that run when something happens", act: m.under(m.hookEvents)},
+		{title: "/mirrors", detail: "Where finished files are sent", act: m.under(m.mirrors)},
+		{title: "/clips", detail: "Messages your service sent instead of a video", act: m.under(m.clips)},
 		{title: "/update", detail: "Get the latest version of Iris", act: m.update},
 		{title: "/home", detail: "Back to the start", act: func() tea.Cmd { return m.open(home) }},
 		{title: "/quit", detail: "Leave Iris", act: func() tea.Cmd { return tea.Quit }},
@@ -606,9 +613,7 @@ func (m *model) rows() []row {
 		for _, n := range m.cfg.ProfileNames() {
 			out = append(out, row{title: n, detail: m.cfg.Describe(n), act: m.use(n)})
 		}
-		if len(out) == 1 {
-			out[0].detail += ". Make a profile with: iris config set quality 1080p --profile laptop"
-		}
+		out = append(out, row{title: "Make or change one", act: m.under(m.profiles)})
 	case damaged:
 		out = append(out, row{title: "Replace them all", detail: "Old files stay until the new ones are complete", act: func() tea.Cmd { return m.repair(m.broken) }})
 		for _, d := range m.broken {

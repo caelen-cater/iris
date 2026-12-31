@@ -25,6 +25,7 @@ import (
 	"github.com/caelen-cater/iris/internal/job"
 	"github.com/caelen-cater/iris/internal/poster"
 	"github.com/caelen-cater/iris/internal/queue"
+	"github.com/caelen-cater/iris/internal/remote/fakes3"
 	"github.com/caelen-cater/iris/internal/tmdb"
 	"github.com/caelen-cater/iris/internal/worker"
 )
@@ -162,7 +163,7 @@ func TestFirstRun(t *testing.T) {
 		t.Error(s)
 	}
 	// Adding another keeps the first
-	press(m, "down", "down", "enter", "https://two.example/manifest.json", "enter")
+	press(m, "down", "down", "enter", "down", "enter", "https://two.example/manifest.json", "enter")
 	if len(m.cfg.Services) != 2 || m.cfg.Services[1] != "https://two.example/manifest.json" {
 		t.Errorf("%q", m.cfg.Services)
 	}
@@ -392,6 +393,126 @@ func TestPreview(t *testing.T) {
 	press(m, "esc")
 	if m.at != results || m.cur != 0 {
 		t.Error("should go back to the results")
+	}
+}
+
+func TestHookScreens(t *testing.T) {
+	m, url := newTest(t)
+	setUp(t, m, url)
+	press(m, "/hooks", "enter")
+	if s := m.render(); !strings.Contains(s, "queue-finished") || !strings.Contains(s, "Added to the queue") {
+		t.Error(s)
+	}
+	press(m, "enter", "enter", `echo "$IRIS_TITLE"`, "enter")
+	c, err := config.Load()
+	if err != nil || len(c.Hooks["added"]) != 1 || c.Hooks["added"][0] != `echo "$IRIS_TITLE"` {
+		t.Fatalf("%q %v", c.Hooks, err)
+	}
+	press(m, "down", "down", "enter")
+	if s := m.render(); !strings.Contains(s, "Worked") || !strings.Contains(s, "Example Show") {
+		t.Error(s)
+	}
+	press(m, "esc", "up", "up", "enter", "; exit 3", "enter", "down", "down", "enter")
+	if s := m.render(); !strings.Contains(s, "exit status 3") {
+		t.Error(s)
+	}
+	// Changed by another program since it was opened
+	press(m, "esc", "up", "up", "enter")
+	c.Hooks["added"][0] = "true"
+	c.Save()
+	press(m, "x", "enter")
+	if !m.bad {
+		t.Error("overwrote a newer change")
+	}
+	press(m, "esc", "esc", "esc", "/hooks", "enter", "enter", "enter")
+	m.in.SetValue("")
+	press(m, "enter")
+	if c, _ := config.Load(); len(c.Hooks) != 1 || m.at != settings {
+		// It opened with the old command, so nothing should be removed
+		t.Errorf("%q", c.Hooks)
+	}
+}
+
+func TestServiceScreens(t *testing.T) {
+	m, url := newTest(t)
+	setUp(t, m, url)
+	press(m, "/services", "enter", "down", "enter", "https://two.example/k=SECRETKEY/manifest.json", "enter")
+	if s := m.render(); len(m.cfg.Services) != 2 || strings.Contains(s, "SECRETKEY") || !strings.Contains(s, "two.example") {
+		t.Error(s)
+	}
+	press(m, "up", "down", "enter", "down", "enter")
+	if m.cfg.Services[0] != "https://two.example/k=SECRETKEY/manifest.json" {
+		t.Errorf("didn't move, %q", m.cfg.Services)
+	}
+	press(m, "down", "down", "enter")
+	if c, _ := config.Load(); len(c.Services) != 1 || !strings.HasPrefix(c.Services[0], url) {
+		t.Errorf("removed the wrong one, %q", c.Services)
+	}
+}
+
+func TestProfileScreens(t *testing.T) {
+	m, url := newTest(t)
+	setUp(t, m, url)
+	press(m, "/profile", "enter", "down", "enter", "enter", "my laptop", "enter")
+	if !m.bad {
+		t.Error("took a name with a space")
+	}
+	m.in.SetValue("laptop")
+	press(m, "enter", "down", "down", "down", "enter")
+	m.in.SetValue("1080p")
+	press(m, "enter")
+	c, err := config.Load()
+	if err != nil || c.Profiles["laptop"]["quality"] != "1080p" || len(c.Profiles["laptop"]) != 1 {
+		t.Fatalf("%v %v", c.Profiles, err)
+	}
+	if s := m.render(); !strings.Contains(s, "Same as normal, ") {
+		t.Error(s)
+	}
+	press(m, "enter")
+	m.in.SetValue("-")
+	press(m, "enter")
+	if c, _ := config.Load(); len(c.Profiles["laptop"]) != 0 {
+		t.Errorf("%v", c.Profiles)
+	}
+	press(m, "up", "up", "up", "enter")
+	if m.using != "laptop" || m.at != home {
+		t.Error("isn't using it")
+	}
+}
+
+func TestMirrorScreens(t *testing.T) {
+	m, url := newTest(t)
+	setUp(t, m, url)
+	s3, at := fakes3.New(t)
+	add := func() {
+		press(m, "enter", "b2", "enter", "down", "enter", at.Bucket, "enter", at.Endpoint, "enter", at.AccessKey, "enter", at.SecretKey, "enter", "films", "enter")
+	}
+	press(m, "/mirrors", "enter")
+	s3.Look(func() { s3.Down = true })
+	add()
+	if len(m.cfg.Mirrors) != 0 || !strings.Contains(m.render(), "Add it anyway") {
+		t.Fatal(m.note, m.render())
+	}
+	press(m, "enter")
+	s3.Look(func() { s3.Down = false })
+	add()
+	c, err := config.Load()
+	if err != nil || len(c.Mirrors) != 1 || c.Mirrors[0].Name != "b2" || c.Mirrors[0].Path != "films" {
+		t.Fatalf("%+v %v\n%s", c.Mirrors, err, m.render())
+	}
+	if s := m.render(); !strings.Contains(s, "s3://"+at.Bucket+"/films") || strings.Contains(s, at.SecretKey) {
+		t.Error(s)
+	}
+	press(m, "up", "enter", "enter")
+	if m.bad || m.note == "" {
+		t.Error(m.note)
+	}
+	for range len(m.rows()) {
+		press(m, "down")
+	}
+	press(m, "enter")
+	if c, _ := config.Load(); len(c.Mirrors) != 0 {
+		t.Error("still there")
 	}
 }
 
