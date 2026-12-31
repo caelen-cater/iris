@@ -63,6 +63,7 @@ If something isn't working, run `iris doctor`.
 | `iris missing` | Downloads episodes missing from your library |
 | `iris check --fix` | Finds broken files and downloads them again |
 | `iris services` | Shows your add-ons. Also `add` and `remove` |
+| `iris mirrors` | Shows where finished files are sent. Also `add` and `remove` |
 | `iris worker install` | Runs the queue in the background |
 | `iris config` | Shows your settings |
 | `iris profiles` | Shows your profiles |
@@ -103,6 +104,27 @@ Downloads go in a `Downloading` folder next to your library, and move over once 
 
 If you stop Iris or lose connection, it picks up where it left off.
 
+## Mirrors
+
+Iris can send finished files somewhere else, like a NAS or cloud storage. SFTP and anything S3 compatible works, including AWS, Backblaze B2, Cloudflare R2, Wasabi and MinIO.
+
+```bash
+iris mirrors add nas
+```
+
+It asks for the details and tests them. For S3, the address looks like this:
+
+| Service | Address |
+|---|---|
+| AWS | Leave it empty |
+| Backblaze B2 | `s3.us-west-004.backblazeb2.com` |
+| Cloudflare R2 | `<account id>.r2.cloudflarestorage.com` |
+| MinIO at home | `http://nas.local:9000` |
+
+You can add as many as you want. Every file goes to all of them, and the one on your computer is deleted once they all have it. If one is down, the file stays on your computer, and running it again only sends it to the one that missed it.
+
+Adding a new mirror doesn't copy over what's already on the others. S3 uploads go through your proxy if you have one, SFTP doesn't.
+
 ## Settings
 
 Change them in `iris`, or with `iris config set quality 1080p`.
@@ -119,7 +141,7 @@ Change them in `iris`, or with `iris config set quality 1080p`.
 | `speed_limit` | `10MB/s` | Shared by all downloads |
 | `speed_limit_hours` | `08:00-23:00` | When the limit is on, empty for always |
 
-`iris config` shows the rest, including SFTP and proxies. Everything is saved in `~/.config/iris/config.toml`.
+`iris config` shows the rest, including proxies. Everything is saved in `~/.config/iris/config.toml`.
 
 ## Profiles
 
