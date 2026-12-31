@@ -269,7 +269,7 @@ func (d *Doctor) Unfinished(context.Context) Result {
 func (d *Doctor) Mirror(ctx context.Context, m config.Mirror) Result {
 	r := Result{Check: "mirror", State: OK, Detail: m.Name + " works"}
 	const fix = "Check its settings with: iris config"
-	p, err := remote.Open(m)
+	p, err := remote.Quick(m, d.Cfg.Proxy)
 	var u remote.UnknownHost
 	if errors.As(err, &u) {
 		return r.fail(m.Name+" isn't trusted yet", "If this is its key: iris config set mirrors."+m.Name+".host_key "+u.Fingerprint)

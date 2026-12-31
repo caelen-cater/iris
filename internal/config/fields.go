@@ -137,7 +137,7 @@ func (f Field) required() bool {
 	case "download_dir", "parallel", "priority", "hook_timeout":
 		return true
 	}
-	return strings.HasPrefix(f.Key, "mirrors.") && (strings.HasSuffix(f.Key, ".host") || strings.HasSuffix(f.Key, ".port"))
+	return strings.HasPrefix(f.Key, "mirrors.") && (strings.HasSuffix(f.Key, ".host") || strings.HasSuffix(f.Key, ".port") || strings.HasSuffix(f.Key, ".bucket"))
 }
 
 func ParseQuality(q string) (int, error) {

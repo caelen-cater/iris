@@ -21,6 +21,7 @@ import (
 	"github.com/caelen-cater/iris/internal/doctor"
 	"github.com/caelen-cater/iris/internal/job"
 	"github.com/caelen-cater/iris/internal/queue"
+	"github.com/caelen-cater/iris/internal/remote/fakes3"
 	"github.com/caelen-cater/iris/internal/update"
 )
 
@@ -559,5 +560,56 @@ func TestDebug(t *testing.T) {
 	}
 	if !strings.Contains(lines, `"event":"debug"`) {
 		t.Errorf("no details in JSON: %s", lines)
+	}
+}
+
+func TestMirrors(t *testing.T) {
+	e := newEnv(t)
+	e.configure()
+	s, m := fakes3.New(t)
+	if _, out, _ := e.run("mirrors"); !strings.Contains(out, "files stay on this computer") {
+		t.Error(out)
+	}
+	// Get the type and the address wrong once
+	in := strings.Join([]string{"ftp", "s3", "films", m.Endpoint + "/films", m.Endpoint, m.AccessKey, m.SecretKey, "media"}, "\n") + "\n"
+	code, out, errOut := e.typed(in, "mirrors", "add", "b2")
+	if code != 0 || !strings.Contains(out, "b2 works") || strings.Contains(out+errOut, "FAKE") {
+		t.Errorf("%d\n%s%s", code, out, errOut)
+	}
+	if _, out, _ := e.run("mirrors"); !strings.Contains(out, "s3://films/media") {
+		t.Error(out)
+	}
+	if _, out, _ := e.run("config"); !strings.Contains(out, "mirrors.b2.secret_key") || strings.Contains(out, "FAKESECRET") {
+		t.Error(out)
+	}
+	if code, out, _ := e.run("doctor"); code != 0 || !strings.Contains(out, "b2 works") {
+		t.Errorf("%d\n%s", code, out)
+	}
+	for _, bad := range []string{"b2", "a b"} {
+		if code, _, _ := e.typed(in, "mirrors", "add", bad); code != 2 {
+			t.Errorf("%q gave %d", bad, code)
+		}
+	}
+	if code, _, errOut := e.typed("s3\nfilms\n", "mirrors", "add", "x"); code != 2 || !strings.Contains(errOut, "nothing was added") {
+		t.Errorf("stopped early gave %d %s", code, errOut)
+	}
+	// It has to work before it's added
+	wrong := strings.Join([]string{"s3", "nope", m.Endpoint, m.AccessKey, m.SecretKey, "", "n"}, "\n") + "\n"
+	if code, out, _ := e.typed(wrong, "mirrors", "add", "x"); code != 1 || !strings.Contains(out, "no bucket called nope") {
+		t.Errorf("%d\n%s", code, out)
+	}
+
+	code, out, errOut = e.run("get", "movie", "1", "--json")
+	if code != 0 || len(s.Files) != 1 || !strings.Contains(out, `"mirror":"b2"`) || !strings.Contains(out, `"path":"s3://films/media/`) {
+		t.Errorf("%d, %d files\n%s%s", code, len(s.Files), out, errOut)
+	}
+	if code, _, _ := e.run("mirrors", "remove", "b2"); code != 0 {
+		t.Error(code)
+	}
+	if code, _, _ := e.run("mirrors", "remove", "b2"); code != 2 {
+		t.Error("removed it twice")
+	}
+	if c, _ := config.Load(); len(c.Mirrors) != 0 {
+		t.Errorf("%+v", c.Mirrors)
 	}
 }

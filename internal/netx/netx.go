@@ -20,9 +20,14 @@ func SetVersion(v string) { userAgent = "Iris/" + v }
 
 func UserAgent() string { return userAgent }
 
-func Client(proxy string) (*http.Client, error) {
+func Client(proxy string) (*http.Client, error) { return client(proxy, 45*time.Second) }
+
+// Uploader waits longer, putting a big file together takes a while
+func Uploader(proxy string) (*http.Client, error) { return client(proxy, 5*time.Minute) }
+
+func client(proxy string, answer time.Duration) (*http.Client, error) {
 	t := http.DefaultTransport.(*http.Transport).Clone()
-	t.ResponseHeaderTimeout = 45 * time.Second
+	t.ResponseHeaderTimeout = answer
 	if proxy != "" {
 		u, err := config.ParseProxy(proxy)
 		if err != nil {

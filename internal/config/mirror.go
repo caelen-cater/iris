@@ -3,24 +3,37 @@ package config
 import (
 	"errors"
 	"fmt"
+	"net/url"
 	"regexp"
 	"slices"
+	"strings"
 )
 
 // Kinds of mirror
-const SFTP = "sftp"
+const (
+	SFTP = "sftp"
+	S3   = "s3"
+)
 
 // Mirror is somewhere finished files are sent
 type Mirror struct {
 	Name string `toml:"name"`
 	Type string `toml:"type"`
 
+	// SFTP only
 	Host     string `toml:"host,omitempty"`
 	Port     int    `toml:"port,omitzero"`
 	User     string `toml:"user,omitempty"`
 	Password string `toml:"password,omitempty"`
 	KeyFile  string `toml:"key_file,omitempty"`
 	HostKey  string `toml:"host_key,omitempty"`
+
+	// S3 only
+	Bucket    string `toml:"bucket,omitempty"`
+	Endpoint  string `toml:"endpoint,omitempty"`
+	Region    string `toml:"region,omitempty"`
+	AccessKey string `toml:"access_key,omitempty"`
+	SecretKey string `toml:"secret_key,omitempty"`
 
 	Path string `toml:"path,omitempty"`
 }
@@ -42,6 +55,14 @@ var parts = []part{
 	{kind: SFTP, key: "password", help: "Password, or empty to use a key", secret: true, ptr: func(m *Mirror) any { return &m.Password }},
 	{kind: SFTP, key: "key_file", help: "Private key file, or empty for your SSH agent", ptr: func(m *Mirror) any { return &m.KeyFile }},
 	{kind: SFTP, key: "host_key", help: "Server fingerprint if it isn't in known_hosts", ptr: func(m *Mirror) any { return &m.HostKey }},
+	{kind: S3, key: "bucket", help: "Name of the bucket", ptr: func(m *Mirror) any { return &m.Bucket }, check: notEmpty},
+	{kind: S3, key: "endpoint", help: "Address of the service, or empty for AWS", ptr: func(m *Mirror) any { return &m.Endpoint }, check: func(s string) error {
+		_, _, err := ParseEndpoint(s)
+		return err
+	}},
+	{kind: S3, key: "region", help: "Usually found by itself", ptr: func(m *Mirror) any { return &m.Region }},
+	{kind: S3, key: "access_key", help: "Access key, or keyID on B2", secret: true, ptr: func(m *Mirror) any { return &m.AccessKey }},
+	{kind: S3, key: "secret_key", help: "Secret key, or applicationKey on B2", secret: true, ptr: func(m *Mirror) any { return &m.SecretKey }},
 	{key: "path", help: "Folder to put files in", ptr: func(m *Mirror) any { return &m.Path }},
 }
 
@@ -87,10 +108,12 @@ func (c Config) checkMirrors() error {
 			return fmt.Errorf("a mirror needs a name with only letters, numbers, - and _, not %q", m.Name)
 		case seen[m.Name]:
 			err = errors.New("there are two with this name")
-		case m.Type != SFTP:
-			err = errors.New("type should be sftp")
+		case m.Type != SFTP && m.Type != S3:
+			err = errors.New("type should be sftp or s3")
 		case m.Type == SFTP && m.Host == "":
 			err = errors.New("host is missing")
+		case m.Type == S3 && m.Bucket == "":
+			err = errors.New("bucket is missing")
 		}
 		if err != nil {
 			return fmt.Errorf("mirror %s: %w", m.Name, err)
@@ -122,4 +145,22 @@ func (c *Config) moveSFTP() {
 		old.Name += "-old"
 	}
 	c.Mirrors = append(c.Mirrors, *old)
+}
+
+// ParseEndpoint reads an S3 address with or without https:// on the front
+func ParseEndpoint(s string) (host string, secure bool, err error) {
+	if s == "" {
+		return "", true, nil
+	}
+	if !strings.Contains(s, "://") {
+		s = "https://" + s
+	}
+	u, err := url.Parse(s)
+	if err != nil || u.Host == "" || (u.Scheme != "https" && u.Scheme != "http") || u.User != nil || u.RawQuery != "" {
+		return "", false, errors.New("that isn't an S3 address, it should look like s3.us-west-004.backblazeb2.com")
+	}
+	if strings.Trim(u.Path, "/") != "" {
+		return "", false, errors.New("leave the bucket off the end of the address, it has its own setting")
+	}
+	return u.Host, u.Scheme == "https", nil
 }

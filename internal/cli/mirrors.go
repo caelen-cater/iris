@@ -42,8 +42,8 @@ func (a *app) mirrors() *cobra.Command {
 			return nil
 		}}
 	c.AddCommand(
-		&cobra.Command{Use: "add <name>", Short: "Send finished files to an SFTP server, then delete them here", Args: cobra.ExactArgs(1),
-			Example: "  iris mirrors add nas", RunE: a.addMirror},
+		&cobra.Command{Use: "add <name>", Short: "Send finished files to an SFTP server or S3 bucket, then delete them here", Args: cobra.ExactArgs(1),
+			Example: "  iris mirrors add nas\n  iris mirrors add b2", RunE: a.addMirror},
 		&cobra.Command{Use: "remove <name>", Short: "Stop sending files to a mirror, the ones already there stay", Args: cobra.ExactArgs(1),
 			RunE: func(_ *cobra.Command, args []string) error {
 				cfg, err := a.load()
@@ -67,16 +67,28 @@ func (a *app) addMirror(c *cobra.Command, args []string) error {
 		return err
 	}
 	// Find out about a bad name before asking anything
-	if err := (&config.Config{Mirrors: cfg.Mirrors}).AddMirror(config.Mirror{Name: args[0], Type: config.SFTP, Host: "x"}); err != nil {
+	if err := (&config.Config{Mirrors: cfg.Mirrors}).AddMirror(config.Mirror{Name: args[0], Type: config.S3, Bucket: "x"}); err != nil {
 		return setup{err}
 	}
 	q := asker{out: a.out, in: bufio.NewReader(a.in), tty: a.in == os.Stdin && term.IsTerminal(int(os.Stdin.Fd()))}
 	next := cfg
-	next.Mirrors = append(slices.Clone(cfg.Mirrors), config.Mirror{Name: args[0], Type: config.SFTP, Port: 22})
+	next.Mirrors = append(slices.Clone(cfg.Mirrors), config.Mirror{Name: args[0], Port: 22})
 	m := &next.Mirrors[len(cfg.Mirrors)]
+	for m.Type == "" {
+		v, err := q.line("Type, sftp or s3", false)
+		if err != nil {
+			return unfinished(err)
+		}
+		switch strings.ToLower(v) {
+		case config.SFTP:
+			m.Type = config.SFTP
+		case config.S3:
+			m.Type, m.Port = config.S3, 0
+		}
+	}
 	for _, f := range m.Fields() {
-		// Worked out below
-		if strings.HasSuffix(f.Key, ".host_key") {
+		// These are worked out below or almost never needed
+		if strings.HasSuffix(f.Key, ".host_key") || strings.HasSuffix(f.Key, ".region") {
 			continue
 		}
 		for {
@@ -95,7 +107,7 @@ func (a *app) addMirror(c *cobra.Command, args []string) error {
 	}
 	// Setting a field makes a new list
 	m = &next.Mirrors[len(cfg.Mirrors)]
-	p, err := remote.Open(*m)
+	p, err := remote.Quick(*m, cfg.Proxy)
 	var u remote.UnknownHost
 	if errors.As(err, &u) {
 		yes, err := q.yes("Its fingerprint is "+u.Fingerprint+", is that right", false)

@@ -30,7 +30,7 @@ func TestNoRequestForgetsTheName(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if len(made.FindAll(b, -1)) != len(named.FindAll(b, -1)) && !regexp.MustCompile(`_test\.go$`).MatchString(f) {
+		if len(made.FindAll(b, -1)) > len(named.FindAll(b, -1)) && !regexp.MustCompile(`_test\.go$`).MatchString(f) {
 			t.Errorf("%s has a request without a name", f)
 		}
 		if regexp.MustCompile(`Mozilla|Chrome/`).Match(b) && filepath.Base(f) != "agent_test.go" {

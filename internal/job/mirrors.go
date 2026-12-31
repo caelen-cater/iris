@@ -17,7 +17,8 @@ import (
 // One mirror during a run, with the files it had at the start
 type mirror struct {
 	config.Mirror
-	has library.Index
+	proxy string
+	has   library.Index
 
 	mu   sync.Mutex
 	at   remote.Place
@@ -31,7 +32,7 @@ func (m *mirror) connect() (remote.Place, error) {
 	if m.at != nil && m.at.Alive() {
 		return m.at, nil
 	}
-	p, err := remote.Open(m.Mirror)
+	p, err := remote.Open(m.Mirror, m.proxy)
 	if err != nil {
 		return nil, err
 	}
@@ -54,7 +55,7 @@ func (r *Runner) mirrors(ctx context.Context, label string) ([]*mirror, error) {
 	errs := make([]error, len(all))
 	var wg sync.WaitGroup
 	for i, c := range r.Cfg.Mirrors {
-		all[i] = &mirror{Mirror: c}
+		all[i] = &mirror{Mirror: c, proxy: r.Cfg.Proxy}
 		wg.Go(func() {
 			p, err := all[i].connect()
 			if err == nil {

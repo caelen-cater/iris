@@ -17,7 +17,7 @@ func TestSaveLoad(t *testing.T) {
 	}
 	c.TMDBToken, c.RDKey, c.Services = "a", "b", []string{"http://media.local/key=SECRET/manifest.json", "stremio://two.local"}
 	c.DownloadDir = "/lib"
-	c.Mirrors = []Mirror{{Name: "nas", Type: SFTP, Host: "nas.local", Port: 22}}
+	c.Mirrors = []Mirror{{Name: "nas", Type: SFTP, Host: "nas.local", Port: 22}, {Name: "b2", Type: S3, Bucket: "films"}}
 	if err := c.Save(); err != nil {
 		t.Fatal(err)
 	}
@@ -153,5 +153,67 @@ func TestOldSFTPSettings(t *testing.T) {
 	}
 	if b, _ := os.ReadFile(p); strings.Contains(string(b), "[sftp]") {
 		t.Errorf("kept the old section\n%s", b)
+	}
+}
+
+func TestMirrors(t *testing.T) {
+	p := filepath.Join(t.TempDir(), "config.toml")
+	t.Setenv("IRIS_CONFIG", p)
+	for body, want := range map[string]string{
+		"type = 's3'\nbucket = 'x'":                                            "needs a name",
+		"name = 'a b'\ntype = 's3'\nbucket = 'x'":                              "needs a name",
+		"name = 'a'\ntype = 'ftp'":                                             "sftp or s3",
+		"name = 'a'\ntype = 'sftp'":                                            "host is missing",
+		"name = 'a'\ntype = 's3'":                                              "bucket is missing",
+		"name = 'a'\ntype = 's3'\nbucket = 'x'\nendpoint = 'https://s3.com/x'": "leave the bucket off",
+		"name = 'a'\ntype = 's3'\nbucket = 'x'\n[[mirrors]]\nname = 'a'":       "two with this name",
+		"name = 'a'\ntype = 's3'\nbucket = 'x'\nsecret = 'x'":                  "mirrors.secret",
+	} {
+		os.WriteFile(p, []byte("[[mirrors]]\n"+body+"\n"), 0o600)
+		if _, err := Load(); err == nil || !strings.Contains(err.Error(), want) {
+			t.Errorf("%q: %v", body, err)
+		}
+	}
+
+	c := Config{Mirrors: []Mirror{{Name: "nas", Type: SFTP, Host: "a", Port: 22}, {Name: "b2", Type: S3, Bucket: "films"}}}
+	old := c
+	set := func(key, v string) error {
+		f, err := FindField(key)
+		if err == nil {
+			err = f.Set(&c, v)
+		}
+		return err
+	}
+	if err := set("mirrors.b2.path", "media"); err != nil || c.Mirrors[1].Path != "media" || old.Mirrors[1].Path != "" {
+		t.Errorf("%+v %+v %v", c.Mirrors, old.Mirrors, err)
+	}
+	for key, v := range map[string]string{"mirrors.nas.bucket": "x", "mirrors.gone.path": "x", "mirrors.b2.bucket": "", "mirrors.nas.port": "0", "mirrors.nas": "x", "sftp.host": "x"} {
+		if err := set(key, v); err == nil {
+			t.Errorf("%s = %q was allowed", key, v)
+		}
+	}
+	for _, f := range c.Fields() {
+		if strings.HasSuffix(f.Key, "secret_key") && !f.Secret {
+			t.Error("shows the secret key")
+		}
+	}
+}
+
+func TestEndpoint(t *testing.T) {
+	for in, want := range map[string]string{
+		"": "", "s3.us-west-004.backblazeb2.com": "s3.us-west-004.backblazeb2.com",
+		"https://abc.r2.cloudflarestorage.com/": "abc.r2.cloudflarestorage.com", "nas.local:9000": "nas.local:9000",
+	} {
+		if got, secure, err := ParseEndpoint(in); got != want || !secure || err != nil {
+			t.Errorf("%q: %q %v %v", in, got, secure, err)
+		}
+	}
+	if got, secure, err := ParseEndpoint("http://nas:9000"); got != "nas:9000" || secure || err != nil {
+		t.Errorf("%q %v %v", got, secure, err)
+	}
+	for _, in := range []string{"https://s3.com/films", "ftp://x", "https://", "https://key:pass@s3.com"} {
+		if _, _, err := ParseEndpoint(in); err == nil {
+			t.Errorf("%q was allowed", in)
+		}
 	}
 }
