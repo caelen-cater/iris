@@ -251,7 +251,7 @@ func (w Worker) empty() bool {
 func (w Worker) do(ctx context.Context, h queue.Worker, r *job.Runner, it queue.Item) error {
 	err := r.Run(ctx, job.Request{
 		Kind: it.Kind, ID: it.TMDB, Seasons: it.Seasons, Episodes: it.Episodes,
-		Quality: it.Quality, Profile: it.Profile, Priority: it.Priority, Title: it.Title,
+		Quality: it.Quality, Profile: it.Profile, Settings: it.Settings, Priority: it.Priority, Title: it.Title,
 	})
 	if err != nil && ctx.Err() != nil {
 		back := h.PutBack(it.ID)

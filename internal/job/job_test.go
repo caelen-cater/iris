@@ -141,3 +141,25 @@ func TestProfileChangesTheRun(t *testing.T) {
 		t.Error(err)
 	}
 }
+
+func TestSettingsForOne(t *testing.T) {
+	r, rec := show(t, 4)
+	other := t.TempDir()
+	r.Cfg.Profiles = map[string]map[string]any{"laptop": {"download_dir": filepath.Join(other, "l"), "quality": "4k"}}
+	if err := r.Run(context.Background(), Request{Kind: tmdb.TV, ID: 1, Seasons: "1", Episodes: "1", Profile: "laptop",
+		Settings: map[string]string{"download_dir": filepath.Join(other, "mine"), "quality": "720p"}}); err != nil {
+		t.Fatal(err)
+	}
+	if ps, _ := filepath.Glob(filepath.Join(other, "mine", "*", "*", "*.mp4")); len(ps) != 1 {
+		t.Error("ignored the folder for this download")
+	}
+	rec.take()
+	for _, bad := range []map[string]string{{"quality": "big"}, {"tmdb_token": "x"}, {"what": "x"}} {
+		if err := r.Run(context.Background(), Request{Kind: tmdb.TV, ID: 1, Settings: bad}); err == nil {
+			t.Errorf("%v was fine", bad)
+		}
+	}
+	if o, _ := rec.take(); len(o) != 0 || r.Cfg.Quality != "best" {
+		t.Error("downloaded with bad settings, or changed them for good")
+	}
+}

@@ -33,6 +33,20 @@ func (c Config) With(name string) (Config, error) {
 	return c, nil
 }
 
+// Change applies settings for one download
+func (c Config) Change(settings map[string]string) (Config, error) {
+	for k, v := range settings {
+		f, err := profileField(k)
+		if err == nil {
+			err = f.Set(&c, v)
+		}
+		if err != nil {
+			return c, fmt.Errorf("%s: %w", k, err)
+		}
+	}
+	return c, nil
+}
+
 func (c Config) ProfileNames() []string { return slices.Sorted(maps.Keys(c.Profiles)) }
 
 // Describe a profile on one line

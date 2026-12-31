@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"os"
 	"os/signal"
 	"slices"
@@ -476,6 +477,12 @@ func detail(it queue.Item) string {
 	var d []string
 	if it.Profile != "" {
 		d = append(d, "profile "+it.Profile)
+	}
+	if it.Quality != "" {
+		d = append(d, "quality "+it.Quality)
+	}
+	for _, k := range slices.Sorted(maps.Keys(it.Settings)) {
+		d = append(d, k+" "+it.Settings[k])
 	}
 	if it.Seasons != "" {
 		d = append(d, "season "+it.Seasons)

@@ -41,9 +41,11 @@ type Item struct {
 	Episodes string    `json:"episodes,omitempty"`
 	Quality  string    `json:"quality,omitempty"`
 	Profile  string    `json:"profile,omitempty"`
-	Priority *int      `json:"priority,omitempty"`
-	State    State     `json:"state"`
-	Paused   bool      `json:"paused,omitempty"`
+	// Settings only for this one
+	Settings map[string]string `json:"settings,omitempty"`
+	Priority *int              `json:"priority,omitempty"`
+	State    State             `json:"state"`
+	Paused   bool              `json:"paused,omitempty"`
 	// The next resumed hook has already run
 	Quiet   bool      `json:"quiet,omitempty"`
 	Tries   int       `json:"tries,omitempty"`

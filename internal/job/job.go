@@ -48,6 +48,8 @@ type Request struct {
 	Episodes string
 	Quality  string
 	Profile  string
+	// Settings only for this one
+	Settings map[string]string
 	// Episodes to finish before the rest, nil for the setting
 	Priority *int
 	// Name to use if TMDB can't be reached
@@ -181,6 +183,9 @@ func (r *Runner) Run(ctx context.Context, q Request) error {
 	c := *r
 	var err error
 	if c.Cfg, err = r.Cfg.With(q.Profile); err == nil {
+		c.Cfg, err = c.Cfg.Change(q.Settings)
+	}
+	if err == nil {
 		err = c.run(ctx, q, &m)
 	}
 	var f Failures
