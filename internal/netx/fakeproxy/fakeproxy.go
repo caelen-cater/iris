@@ -111,8 +111,8 @@ func (p *Proxy) http(c net.Conn, in *bufio.Reader) {
 	if err != nil {
 		return
 	}
-	req.Header.Set("Authorization", req.Header.Get("Proxy-Authorization"))
-	if user, pass, _ := req.BasicAuth(); user != "me" || pass != "pw" {
+	login := http.Request{Header: http.Header{"Authorization": req.Header["Proxy-Authorization"]}}
+	if user, pass, _ := login.BasicAuth(); user != "me" || pass != "pw" {
 		io.WriteString(c, "HTTP/1.1 407 Proxy Authentication Required\r\n\r\n")
 		return
 	}
