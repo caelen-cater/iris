@@ -1,6 +1,7 @@
 package job
 
 import (
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -26,7 +27,7 @@ func two(t *testing.T, r *Runner) (nas, b2 *fakes3.Server, seen func() []Event) 
 }
 
 func kept(r *Runner) int {
-	all, _ := filepath.Glob(filepath.Join(r.Cfg.DownloadDir, "*", "*", "*"))
+	all, _ := filepath.Glob(filepath.Join(r.Cfg.DownloadDir, "*", "*", "*", "*"))
 	return len(all)
 }
 
@@ -46,13 +47,13 @@ func TestSendsToEveryMirror(t *testing.T) {
 	if err := r.Run(t.Context(), ask); err != nil {
 		t.Fatal(err)
 	}
-	const name = "Show [1]/Season 1/Show - S01E02 - x [1].mp4"
+	const name = "TV Shows/Show [1]/Season 1/Show - S01E02 - x [1].mp4"
 	if len(nas.Files) != 3 || len(b2.Files) != 3 || nas.Files["media/"+name] == nil || b2.Files[name] == nil || kept(r) != 0 {
 		t.Errorf("%d on nas, %d on b2, %d still here", len(nas.Files), len(b2.Files), kept(r))
 	}
 	es := seen()
 	saved := last(es, Saved)
-	if len(saved) != 3 || len(saved[0].Places) != 2 || !strings.HasPrefix(saved[0].Places[0], "s3://films/media/Show [1]/") || !strings.HasPrefix(saved[0].Places[1], "s3://films/Show [1]/") {
+	if len(saved) != 3 || len(saved[0].Places) != 2 || !strings.HasPrefix(saved[0].Places[0], "s3://films/media/TV Shows/Show [1]/") || !strings.HasPrefix(saved[0].Places[1], "s3://films/TV Shows/Show [1]/") {
 		t.Errorf("saved %+v", saved)
 	}
 	if up := last(es, Uploading); len(up) == 0 || up[0].Mirror != "nas" {
@@ -122,5 +123,31 @@ func TestMirrorAddedLater(t *testing.T) {
 	}
 	if o, _ := rec.take(); len(o) != 0 || len(nas.Files) != 1 || len(b2.Files) != 0 {
 		t.Errorf("fetched %v again for the new one", o)
+	}
+}
+
+// Files from before there was a folder for each type
+func TestStaysWithTheShow(t *testing.T) {
+	const old = "Show [1]/Season 1/Show - S01E01 - x [1].mp4"
+	r, rec := show(t, 3)
+	p := filepath.Join(r.Cfg.DownloadDir, "Mine", filepath.FromSlash(old))
+	os.MkdirAll(filepath.Dir(p), 0o755)
+	os.WriteFile(p, []byte("x"), 0o644)
+	if err := r.Run(t.Context(), Request{Kind: tmdb.TV, ID: 1, Episodes: "1-3"}); err != nil {
+		t.Fatal(err)
+	}
+	all, _ := os.ReadDir(filepath.Dir(p))
+	if got, _ := rec.take(); len(all) != 3 || len(got) != 2 {
+		t.Errorf("%d episodes together, downloaded %v", len(all), got)
+	}
+
+	r, _ = show(t, 2)
+	_, b2, _ := two(t, r)
+	b2.Files[old] = []byte("x")
+	if err := r.Run(t.Context(), Request{Kind: tmdb.TV, ID: 1, Episodes: "2"}); err != nil {
+		t.Fatal(err)
+	}
+	if b2.Files["Show [1]/Season 1/Show - S01E02 - x [1].mp4"] == nil {
+		t.Errorf("%d files on b2", len(b2.Files))
 	}
 }

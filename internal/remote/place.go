@@ -13,6 +13,7 @@ import (
 // Place is a connection to a mirror
 type Place interface {
 	Put(ctx context.Context, local, rel string, p func(done, total int64)) error
+	// Scan gives paths from the mirror's own folder
 	Scan(ctx context.Context) (library.Index, error)
 	Test(ctx context.Context) error
 	Alive() bool

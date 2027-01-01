@@ -232,6 +232,7 @@ func (r *Runner) run(ctx context.Context, q Request, media *tmdb.Media) error {
 			return err
 		}
 		defer s.close()
+		r.settle(s, m, todo)
 	} else {
 		if len(todo) != 1 {
 			return errors.New("an output path only works for one film or episode")
@@ -460,6 +461,26 @@ func (r *Runner) open(ctx context.Context, label string) (s store, err error) {
 	}
 	s.mirrors, err = r.mirrors(ctx, label)
 	return s, err
+}
+
+// Keep new episodes with the ones that are already there
+func (r *Runner) settle(s store, m tmdb.Media, todo []target) {
+	if m.Kind != tmdb.TV {
+		return
+	}
+	at, err := filepath.Rel(r.Cfg.DownloadDir, s.local.Folder(m))
+	for _, x := range s.mirrors {
+		if err == nil && filepath.IsLocal(at) {
+			break
+		}
+		at, err = filepath.FromSlash(x.has.Folder(m)), nil
+	}
+	if err != nil || !filepath.IsLocal(at) {
+		return
+	}
+	for i := range todo {
+		todo[i].base = library.InShow(filepath.Join(r.Cfg.DownloadDir, at), m, *todo[i].ep)
+	}
 }
 
 func find(ix library.Index, m tmdb.Media, t target) (library.Entry, bool) {

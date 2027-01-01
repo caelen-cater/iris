@@ -164,7 +164,7 @@ func (b *bucket) Scan(ctx context.Context) (library.Index, error) {
 		if o.Err != nil {
 			return nil, b.wrap(ctx, o.Err)
 		}
-		if e, ok := library.ParseName(o.Key); ok {
+		if e, ok := library.ParseName(strings.TrimPrefix(o.Key, b.prefix())); ok {
 			ix = append(ix, e)
 		}
 	}

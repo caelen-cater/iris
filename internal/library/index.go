@@ -1,7 +1,9 @@
 package library
 
 import (
+	"fmt"
 	"io/fs"
+	"path"
 	"path/filepath"
 	"regexp"
 	"strconv"
@@ -86,4 +88,15 @@ func (ix Index) Episode(m tmdb.Media, season, ep int) (Entry, bool) {
 		}
 	}
 	return Entry{}, false
+}
+
+// Folder is where a show already is, empty if it isn't there or has no folder of its own
+func (ix Index) Folder(m tmdb.Media) string {
+	for _, e := range ix {
+		season := path.Dir(filepath.ToSlash(e.Path))
+		if show := path.Dir(season); ix.match(m, e) && path.Base(season) == fmt.Sprintf("Season %d", e.Season) && show != "." {
+			return show
+		}
+	}
+	return ""
 }

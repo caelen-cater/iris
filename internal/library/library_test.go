@@ -13,12 +13,12 @@ import (
 
 func TestNames(t *testing.T) {
 	film := tmdb.Media{Kind: tmdb.Movie, ID: 10, Title: "What: A Film?", Year: "1968"}
-	if got := MoviePath("/lib", film); got != "/lib/What- A Film- (1968) [10]" {
+	if got := MoviePath("/lib", film); got != "/lib/Movies/What- A Film- (1968) [10]/What- A Film- (1968) [10]" {
 		t.Error(got)
 	}
 	show := tmdb.Media{Kind: tmdb.TV, ID: 20, Title: "Some Show"}
 	got := EpisodePath("/lib", show, tmdb.Episode{Season: 4, Number: 5, Name: "A/B"})
-	if got != "/lib/Some Show [20]/Season 4/Some Show - S04E05 - A-B [20]" {
+	if got != "/lib/TV Shows/Some Show [20]/Season 4/Some Show - S04E05 - A-B [20]" {
 		t.Error(got)
 	}
 	long := tmdb.Media{ID: 20, Title: strings.Repeat("日本", 200)}
@@ -110,6 +110,23 @@ func TestDuration(t *testing.T) {
 		}
 		if d := Duration(p).Seconds(); d < 29.5 || d > 30.5 {
 			t.Errorf("%s is %v seconds", ext, d)
+		}
+	}
+}
+
+func TestFolder(t *testing.T) {
+	show := tmdb.Media{Kind: tmdb.TV, ID: 1}
+	for in, want := range map[string]string{
+		"/lib/Show [1]/Season 2/Show - S02E01 - x [1].mkv":            "/lib/Show [1]",
+		"/lib/Kids/TV/My Show/Season 2/Show - S02E01 - x [1].mkv":     "/lib/Kids/TV/My Show",
+		"TV Shows/Show [1]/Season 2/Show - S02E01 - x [1].mkv":        "TV Shows/Show [1]",
+		"/lib/Show - S02E01 - x [1].mkv":                              "",
+		"Season 2/Show - S02E01 - x [1].mkv":                          "",
+		"/lib/TV Shows/Other [2]/Season 2/Other - S02E01 - x [2].mkv": "",
+	} {
+		e, _ := ParseName(in)
+		if got := (Index{e}).Folder(show); got != want {
+			t.Errorf("%s is in %q", in, got)
 		}
 	}
 }

@@ -301,7 +301,7 @@ func (m *model) preview() tea.Cmd {
 			}
 			rows = append(rows, row{title: e.Label, detail: d})
 			for _, p := range e.Places {
-				rows = append(rows, row{title: "  Goes in", detail: p})
+				rows = append(rows, row{title: "  Goes in", detail: p[:max(0, strings.LastIndexAny(p, `/\`))]})
 			}
 		case job.Skipped:
 			rows = append(rows, row{title: e.Label, detail: "You already have it, " + e.Note})

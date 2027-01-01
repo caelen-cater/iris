@@ -158,7 +158,7 @@ func TestPauseAndResume(t *testing.T) {
 	close(fast)
 	Pause(w.Queue, w.Hooks, a.ID, false)
 	until(t, "finishes", func() bool { return state(a.ID) == "" })
-	if st, err := os.Stat(filepath.Join(dir, "Film 1 (1960) [1].mp4")); err != nil || st.Size() != 40<<20 {
+	if st, err := os.Stat(filepath.Join(dir, "Movies", "Film 1 (1960) [1]", "Film 1 (1960) [1].mp4")); err != nil || st.Size() != 40<<20 {
 		t.Error("not in the library", err)
 	}
 	var got []string

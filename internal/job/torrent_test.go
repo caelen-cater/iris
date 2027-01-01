@@ -54,7 +54,7 @@ func pack(t *testing.T) (r *Runner, one, two []byte, events func() []Event) {
 func saved(t *testing.T, r *Runner, one, two []byte) {
 	t.Helper()
 	for i, want := range [][]byte{one, two} {
-		m, _ := filepath.Glob(filepath.Join(r.Cfg.DownloadDir, "*", "*", fmt.Sprintf("*S01E0%d*.mp4", i+1)))
+		m, _ := filepath.Glob(filepath.Join(r.Cfg.DownloadDir, "TV Shows", "*", "*", fmt.Sprintf("*S01E0%d*.mp4", i+1)))
 		if len(m) != 1 {
 			t.Fatalf("episode %d: %v", i+1, m)
 		}

@@ -84,7 +84,7 @@ func TestDrain(t *testing.T) {
 	if failed, err := w.Run(context.Background(), true); err != nil || failed != 2 {
 		t.Fatal(failed, err)
 	}
-	for _, p := range []string{"One (1960) [1].mp4", "Three [3]/Season 1/Three - S01E01 - A [3].mp4"} {
+	for _, p := range []string{"Movies/One (1960) [1]/One (1960) [1].mp4", "TV Shows/Three [3]/Season 1/Three - S01E01 - A [3].mp4"} {
 		if _, err := os.Stat(filepath.Join(c.DownloadDir, p)); err != nil {
 			t.Error(err)
 		}

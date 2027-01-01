@@ -86,8 +86,8 @@ func TestRemovedMovesToNextQuality(t *testing.T) {
 	if len(notes) != 2 || notes[0] != "skipped 2160p: it doesn't exist" || !strings.HasPrefix(notes[1], "skipped 1080p: the service sent a 5 second message") {
 		t.Errorf("%q", notes)
 	}
-	es, _ := os.ReadDir(r.Cfg.DownloadDir)
-	if len(es) != 1 || es[0].Name() != "Film [1].mkv" {
+	es, _ := filepath.Glob(filepath.Join(r.Cfg.DownloadDir, "*", "*", "*"))
+	if len(es) != 1 || filepath.Base(es[0]) != "Film [1].mkv" {
 		t.Errorf("library has %v", es)
 	}
 }

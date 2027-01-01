@@ -194,7 +194,7 @@ func TestSearchAndDownload(t *testing.T) {
 		}
 		time.Sleep(10 * time.Millisecond)
 	}
-	if _, err := os.Stat(filepath.Join(m.cfg.DownloadDir, "Film (1960) [1].mp4")); err != nil {
+	if _, err := os.Stat(filepath.Join(m.cfg.DownloadDir, "Movies", "Film (1960) [1]", "Film (1960) [1].mp4")); err != nil {
 		t.Error(err)
 	}
 	press(m, "/queue", "enter")
@@ -380,7 +380,7 @@ func TestPreview(t *testing.T) {
 		press(m, "down")
 	}
 	press(m, "enter")
-	if s := m.render(); !strings.Contains(s, "What you'd get") || !strings.Contains(s, "720p") || !strings.Contains(s, "Film (1960) [1].mp4") {
+	if s := m.render(); !strings.Contains(s, "What you'd get") || !strings.Contains(s, "720p") || !strings.Contains(s, "Media/Movies/Film (1960) [1]") {
 		t.Errorf("%s\n%s", m.note, s)
 	}
 	if left, _ := os.ReadDir(m.cfg.DownloadDir); len(left) != 0 {

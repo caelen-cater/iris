@@ -134,7 +134,7 @@ func TestProfileChangesTheRun(t *testing.T) {
 	if err := r.Run(context.Background(), Request{Kind: tmdb.TV, ID: 1, Episodes: "1", Seasons: "1", Profile: "laptop"}); err != nil {
 		t.Fatal(err)
 	}
-	if ps, _ := filepath.Glob(filepath.Join(other, "l", "*", "*", "*.mp4")); len(ps) != 1 {
+	if ps, _ := filepath.Glob(filepath.Join(other, "l", "TV Shows", "*", "*", "*.mp4")); len(ps) != 1 {
 		t.Error("ignored the profile's folder")
 	}
 	if err := r.Run(context.Background(), Request{Kind: tmdb.TV, ID: 1, Profile: "gone"}); err == nil || !strings.Contains(err.Error(), "laptop") {
@@ -150,7 +150,7 @@ func TestSettingsForOne(t *testing.T) {
 		Settings: map[string]string{"download_dir": filepath.Join(other, "mine"), "quality": "720p"}}); err != nil {
 		t.Fatal(err)
 	}
-	if ps, _ := filepath.Glob(filepath.Join(other, "mine", "*", "*", "*.mp4")); len(ps) != 1 {
+	if ps, _ := filepath.Glob(filepath.Join(other, "mine", "TV Shows", "*", "*", "*.mp4")); len(ps) != 1 {
 		t.Error("ignored the folder for this download")
 	}
 	rec.take()

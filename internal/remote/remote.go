@@ -269,6 +269,7 @@ func (c *Conn) Scan(ctx context.Context) (library.Index, error) {
 			continue
 		}
 		if e, ok := library.ParseName(w.Path()); ok {
+			e.Path = strings.TrimPrefix(e.Path, path.Clean(c.dir)+"/")
 			ix = append(ix, e)
 		}
 	}

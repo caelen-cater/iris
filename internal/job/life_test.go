@@ -106,9 +106,9 @@ func TestHooksThroughADrop(t *testing.T) {
 			t.Fatal(err)
 		}
 		if first {
-			same(t, log(), "started Downloading", "ready Downloading", "paused Downloading", "resumed Downloading", "finished library")
+			same(t, log(), "started Downloading", "ready Downloading", "paused Downloading", "resumed Downloading", "finished Film (1960) [1]")
 		} else {
-			same(t, log(), "started Downloading", "paused Downloading", "resumed Downloading", "ready library", "finished library")
+			same(t, log(), "started Downloading", "paused Downloading", "resumed Downloading", "ready Film (1960) [1]", "finished Film (1960) [1]")
 		}
 		es, _ := os.ReadDir(filepath.Join(filepath.Dir(r.Cfg.DownloadDir), "Downloading"))
 		if len(es) != 1 || es[0].Name() != ".ignore" {
@@ -155,13 +155,13 @@ func TestStoppedThenCarriesOn(t *testing.T) {
 	if err := r.Run(context.Background(), Request{Kind: tmdb.Movie, ID: 1}); err != nil {
 		t.Fatal(err)
 	}
-	if got := log(); got[0] != "resumed Downloading" || got[len(got)-1] != "finished library" {
+	if got := log(); got[0] != "resumed Downloading" || got[len(got)-1] != "finished Film (1960) [1]" {
 		t.Errorf("%q", got)
 	}
 	if len(ranges) != 2 || ranges[1] == "" {
 		t.Errorf("started over: %q", ranges)
 	}
-	if got, _ := os.ReadFile(filepath.Join(r.Cfg.DownloadDir, "Film (1960) [1].mp4")); !bytes.Equal(got, body) {
+	if got, _ := os.ReadFile(filepath.Join(r.Cfg.DownloadDir, "Movies", "Film (1960) [1]", "Film (1960) [1].mp4")); !bytes.Equal(got, body) {
 		t.Error("file came out wrong")
 	}
 }

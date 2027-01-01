@@ -119,7 +119,7 @@ func TestPutAndScan(t *testing.T) {
 		t.Errorf("upload: %v %v, progress %d", st, err, last)
 	}
 	ix, err := conn.Scan(t.Context())
-	if _, ok := ix.Episode(tmdb.Media{Kind: tmdb.TV, ID: 1}, 1, 1); err != nil || !ok || len(ix) != 1 {
+	if _, ok := ix.Episode(tmdb.Media{Kind: tmdb.TV, ID: 1}, 1, 1); err != nil || !ok || len(ix) != 1 || ix[0].Path != rel {
 		t.Errorf("scan: %v %v", ix, err)
 	}
 }

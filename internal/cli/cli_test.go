@@ -194,7 +194,7 @@ func TestDryRun(t *testing.T) {
 	e.configure()
 	e.run("config", "set", "download_dir", filepath.Join(e.dir, "new"))
 	code, out, errOut := e.run("get", "movie", "1", "--dry-run")
-	want := filepath.Join(e.dir, "new", "Film 1 (1960) [1].mp4")
+	want := filepath.Join(e.dir, "new", "Movies", "Film 1 (1960) [1]", "Film 1 (1960) [1].mp4")
 	if code != 0 || !strings.Contains(out, "size=1.0KiB") || !strings.Contains(out, want) || !strings.Contains(out, "planned=1") {
 		t.Errorf("%d\n%s%s", code, out, errOut)
 	}

@@ -33,23 +33,30 @@ func clean(s string) string {
 	return s
 }
 
+// Each type of media has its own folder
+var folders = map[tmdb.Kind]string{tmdb.Movie: "Movies", tmdb.TV: "TV Shows"}
+
 // Extension is added after download
 func MoviePath(dir string, m tmdb.Media) string {
 	name := clean(m.Title)
 	if m.Year != "" {
 		name += " (" + m.Year + ")"
 	}
-	return filepath.Join(dir, fmt.Sprintf("%s [%d]", name, m.ID))
+	name = fmt.Sprintf("%s [%d]", name, m.ID)
+	return filepath.Join(dir, folders[tmdb.Movie], name, name)
 }
 
 func EpisodePath(dir string, m tmdb.Media, ep tmdb.Episode) string {
-	show := clean(m.Title)
+	return InShow(filepath.Join(dir, folders[tmdb.TV], fmt.Sprintf("%s [%d]", clean(m.Title), m.ID)), m, ep)
+}
+
+// InShow names an episode inside the folder for its show
+func InShow(dir string, m tmdb.Media, ep tmdb.Episode) string {
 	name := ep.Name
 	if name == "" {
 		name = fmt.Sprintf("Episode %d", ep.Number)
 	}
 	return filepath.Join(dir,
-		fmt.Sprintf("%s [%d]", show, m.ID),
 		fmt.Sprintf("Season %d", ep.Season),
-		fmt.Sprintf("%s - S%02dE%02d - %s [%d]", show, ep.Season, ep.Number, clean(name), m.ID))
+		fmt.Sprintf("%s - S%02dE%02d - %s [%d]", clean(m.Title), ep.Season, ep.Number, clean(name), m.ID))
 }
