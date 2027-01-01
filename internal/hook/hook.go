@@ -228,13 +228,13 @@ func secrets(c config.Config) (out []string) {
 	}
 	// Add-on URLs often have keys and settings in them
 	for _, s := range c.Services {
-		out = append(out, s)
-		for _, part := range strings.FieldsFunc(s, func(r rune) bool { return strings.ContainsRune("/|,&?;", r) }) {
+		out = append(out, s.URL)
+		for _, part := range strings.FieldsFunc(s.URL, func(r rune) bool { return strings.ContainsRune("/|,&?;", r) }) {
 			_, value, set := strings.Cut(part, "=")
 			switch {
 			case set && len(value) >= 6:
 				out = append(out, value)
-			case !set && len(part) >= 16 && part != config.ServiceName(s):
+			case !set && len(part) >= 16 && part != s.Name():
 				out = append(out, part)
 			}
 		}

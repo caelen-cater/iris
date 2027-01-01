@@ -26,7 +26,7 @@ type Config struct {
 	Subtitles      string                    `toml:"subtitle_languages"`
 	SpeedLimit     string                    `toml:"speed_limit"`
 	SpeedHours     string                    `toml:"speed_limit_hours"`
-	Services       []string                  `toml:"services"`
+	Services       []Service                 `toml:"services"`
 	SearchURL      string                    `toml:"search_url"`
 	SearchKey      string                    `toml:"search_key"`
 	Proxy          string                    `toml:"proxy"`
@@ -99,6 +99,11 @@ func Load() (Config, error) {
 	}
 	if err := c.checkMirrors(); err != nil {
 		return c, fmt.Errorf("%s: %w", p, err)
+	}
+	for i, s := range c.Services {
+		if c.Services[i].For, err = ParseTypes(s.For); err != nil {
+			return c, fmt.Errorf("%s: %s: %w", p, s.Name(), err)
+		}
 	}
 	for _, f := range c.Fields() {
 		if err := f.Set(&c, f.Get(c)); err != nil {

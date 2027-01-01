@@ -93,18 +93,26 @@ func (f Field) Get(c Config) string {
 		return strconv.Itoa(*p)
 	case *string:
 		return *p
-	case *[]string:
-		return strings.Join(*p, " ")
+	case *[]Service:
+		var urls []string
+		for _, s := range *p {
+			urls = append(urls, s.URL)
+		}
+		return strings.Join(urls, " ")
 	}
 	return ""
 }
 
 // Hide secrets
 func (f Field) Show(c Config) string {
-	if p, ok := f.ptr(&c).(*[]string); ok {
+	if p, ok := f.ptr(&c).(*[]Service); ok {
 		var names []string
 		for _, s := range *p {
-			names = append(names, ServiceName(s))
+			if s.For == "" {
+				names = append(names, s.Name())
+			} else {
+				names = append(names, s.Name()+" for "+s.What())
+			}
 		}
 		return strings.Join(names, ", ")
 	}
@@ -139,8 +147,17 @@ func (f Field) Set(c *Config, v string) error {
 		*p, _ = strconv.Atoi(v)
 	case *string:
 		*p = v
-	case *[]string:
-		*p = strings.Fields(v)
+	case *[]Service:
+		var all []Service
+		for _, u := range strings.Fields(v) {
+			s := Service{URL: u}
+			// Keep what it's for
+			if i := c.Service(u); i >= 0 {
+				s = c.Services[i]
+			}
+			all = append(all, s)
+		}
+		*p = all
 	}
 	c.tidy()
 	return nil

@@ -706,7 +706,7 @@ func (m *model) setUp() tea.Cmd {
 		return nil
 	}
 	if f.Key == "services" {
-		m.addService(func(string) tea.Cmd { return m.setUp() })
+		m.addService(func(config.Service) tea.Cmd { return m.setUp() })
 		return nil
 	}
 	m.edit(f, m.setUp)

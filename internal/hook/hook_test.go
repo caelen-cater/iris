@@ -23,7 +23,7 @@ func setup(t *testing.T, hooks map[string][]string) (config.Config, string) {
 	c := config.Default()
 	c.SearchKey, c.Proxy = "FAKE-TMDB", "10.9.8.7:1080:bob:FAKE-PASS"
 	c.Mirrors = []config.Mirror{{Name: "nas", Type: config.SFTP, Host: "nas", Password: "FAKE-SFTP"}, {Name: "b2", Type: config.S3, Bucket: "films", AccessKey: "FAKE-ACCESS", SecretKey: "FAKE-SECRET"}}
-	c.Services = []string{"https://addon.example/debrid=FAKE-ADDON-KEY|quality=1080p/manifest.json", "https://two.example/ZmFrZS1jb25maWctZm9yLXRlc3Rz/manifest.json"}
+	c.Services = []config.Service{{URL: "https://addon.example/debrid=FAKE-ADDON-KEY|quality=1080p/manifest.json"}, {URL: "https://two.example/ZmFrZS1jb25maWctZm9yLXRlc3Rz/manifest.json"}}
 	c.Hooks, c.HookTimeout = hooks, 1
 	if err := c.Save(); err != nil {
 		t.Fatal(err)

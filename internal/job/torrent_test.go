@@ -40,7 +40,7 @@ func pack(t *testing.T) (r *Runner, one, two []byte, events func() []Event) {
 	}))
 	t.Cleanup(s.Close)
 	c := config.Default()
-	c.DownloadDir, c.Services, c.SearchKey = t.TempDir(), []string{s.URL}, "t"
+	c.DownloadDir, c.Services, c.SearchKey = t.TempDir(), []config.Service{{URL: s.URL}}, "t"
 	var got []Event
 	r, err := New(c, func(e Event) { got = append(got, e) })
 	if err != nil {

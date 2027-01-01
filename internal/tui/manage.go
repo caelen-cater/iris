@@ -120,49 +120,37 @@ func (m *model) services() tea.Cmd {
 	return m.push("Services, tried in order", func() []row {
 		var out []row
 		for i, s := range m.cfg.Services {
-			out = append(out, row{title: config.ServiceName(s), detail: strconv.Itoa(i + 1), act: func() tea.Cmd { return m.service(s) }})
+			d := strconv.Itoa(i + 1)
+			if s.For != "" {
+				d += ", only for " + s.What()
+			}
+			out = append(out, row{title: s.Name(), detail: d, act: func() tea.Cmd { return m.service(s.URL) }})
 		}
 		return append(out, row{title: "Add one", detail: "Any Stremio add-on", act: func() tea.Cmd {
-			m.addService(func(s string) tea.Cmd { return m.testService(s) })
+			m.addService(func(s config.Service) tea.Cmd { return tea.Batch(m.service(s.URL), m.testService(s)) })
 			return nil
 		}})
 	})
 }
 
-func (m *model) addService(next func(string) tea.Cmd) {
+func (m *model) addService(next func(config.Service) tea.Cmd) {
 	m.prompt("Stremio add-on URL", "", false, func(v string) tea.Cmd {
 		if v == "" {
 			m.reset()
 			return nil
 		}
-		ok := m.change("Added "+config.ServiceName(v), func(c *config.Config) error {
-			if slices.Contains(c.Services, v) {
-				return fmt.Errorf("%s is already added", config.ServiceName(v))
-			}
-			f, err := config.FindField("services")
-			if err != nil {
-				return err
-			}
-			n := len(c.Services)
-			if err := f.Set(c, strings.Join(append(slices.Clone(c.Services), v), " ")); err != nil {
-				return err
-			}
-			if len(c.Services) != n+1 {
-				return errors.New("add one URL at a time")
-			}
-			return nil
-		})
-		if !ok {
+		s := config.Service{URL: strings.TrimSpace(v)}
+		if !m.change("Added "+s.Name(), func(c *config.Config) error { return c.AddService(s, false) }) {
 			return nil
 		}
-		return next(v)
+		return next(s)
 	})
 }
 
-func (m *model) testService(s string) tea.Cmd {
+func (m *model) testService(s config.Service) tea.Cmd {
 	c := m.cfg
-	c.Services = []string{s}
-	return m.test(config.ServiceName(s), c, func(d *doctor.Doctor) doctor.Result { return d.Service(m.ctx) })
+	c.Services = []config.Service{s}
+	return m.test(s.Name(), c, func(d *doctor.Doctor) doctor.Result { return d.Service(m.ctx) })
 }
 
 func (m *model) test(name string, c config.Config, fn func(*doctor.Doctor) doctor.Result) tea.Cmd {
@@ -181,13 +169,23 @@ func (m *model) test(name string, c config.Config, fn func(*doctor.Doctor) docto
 	}
 }
 
-func (m *model) service(s string) tea.Cmd {
+func (m *model) service(u string) tea.Cmd {
+	name := config.Service{URL: u}.Name()
+	change := func(said string, fn func(c *config.Config, i int) error) bool {
+		return m.change(said, func(c *config.Config) error {
+			i := c.Service(u)
+			if i < 0 {
+				return errors.New("it was removed somewhere else")
+			}
+			c.Services = slices.Clone(c.Services)
+			return fn(c, i)
+		})
+	}
 	move := func(by int) func() tea.Cmd {
 		return func() tea.Cmd {
-			m.change("Moved "+config.ServiceName(s), func(c *config.Config) error {
-				i := slices.Index(c.Services, s)
-				if i < 0 || i+by < 0 || i+by >= len(c.Services) {
-					return errors.New("it was moved or removed somewhere else")
+			change("Moved "+name, func(c *config.Config, i int) error {
+				if i+by < 0 || i+by >= len(c.Services) {
+					return errors.New("it was moved somewhere else")
 				}
 				c.Services[i], c.Services[i+by] = c.Services[i+by], c.Services[i]
 				return nil
@@ -195,18 +193,32 @@ func (m *model) service(s string) tea.Cmd {
 			return nil
 		}
 	}
-	return m.push(config.ServiceName(s), func() []row {
-		i := slices.Index(m.cfg.Services, s)
+	return m.push(name, func() []row {
+		i := m.cfg.Service(u)
+		if i < 0 {
+			return nil
+		}
+		s := m.cfg.Services[i]
 		out := []row{{title: "Test it", act: func() tea.Cmd { return m.testService(s) }}}
+		for _, t := range config.Types {
+			d, said := "No", "Using "+name+" for "+t.Name
+			if s.Has(t.Key) {
+				d, said = "Yes", "Not using "+name+" for "+t.Name
+			}
+			out = append(out, row{title: "Look here for " + t.Name, detail: d, act: func() tea.Cmd {
+				change(said, func(c *config.Config, i int) error { return c.Services[i].Toggle(t.Key) })
+				return nil
+			}})
+		}
 		if i > 0 {
 			out = append(out, row{title: "Try it sooner", detail: "It's number " + strconv.Itoa(i+1), act: move(-1)})
 		}
-		if i >= 0 && i < len(m.cfg.Services)-1 {
+		if i < len(m.cfg.Services)-1 {
 			out = append(out, row{title: "Try it later", detail: "It's number " + strconv.Itoa(i+1), act: move(1)})
 		}
 		return append(out, row{title: "Remove it", act: func() tea.Cmd {
-			if m.change("Removed "+config.ServiceName(s), func(c *config.Config) error {
-				c.Services = slices.DeleteFunc(c.Services, func(x string) bool { return x == s })
+			if change("Removed "+name, func(c *config.Config, i int) error {
+				c.Services = slices.Delete(c.Services, i, i+1)
 				return nil
 			}) {
 				return m.back()

@@ -78,7 +78,7 @@ func (s Stream) file() string {
 
 // Client asks Stremio add-ons for streams
 type Client struct {
-	Services []string
+	Services []config.Service
 	HTTP     *http.Client
 	// How long to retry while offline
 	Patience time.Duration
@@ -99,29 +99,38 @@ func Resource(service, name string) string {
 
 // Movie gives streams in the order the services are set, and which services didn't answer
 func (c Client) Movie(ctx context.Context, imdb string) (found []Stream, down []error, err error) {
-	return c.ask(ctx, "movie/"+imdb)
+	return c.ask(ctx, "movies", "movie/"+imdb)
 }
 
 func (c Client) Episode(ctx context.Context, imdb string, season, ep int) (found []Stream, down []error, err error) {
-	return c.ask(ctx, fmt.Sprintf("series/%s:%d:%d", imdb, season, ep))
+	return c.ask(ctx, "tv", fmt.Sprintf("series/%s:%d:%d", imdb, season, ep))
 }
 
-func (c Client) ask(ctx context.Context, id string) (found []Stream, down []error, err error) {
+func (c Client) ask(ctx context.Context, kind, id string) (found []Stream, down []error, err error) {
+	var from []config.Service
+	for _, s := range c.Services {
+		if s.Has(kind) {
+			from = append(from, s)
+		}
+	}
+	if len(from) == 0 {
+		return nil, nil, fmt.Errorf("%w, none of them are for %s", ErrNone, config.Service{For: kind}.What())
+	}
 	err = netx.Keep(ctx, c.Patience, func() error {
-		lists, errs := make([][]Stream, len(c.Services)), make([]error, len(c.Services))
+		lists, errs := make([][]Stream, len(from)), make([]error, len(from))
 		var wg sync.WaitGroup
-		for i, s := range c.Services {
-			wg.Go(func() { lists[i], errs[i] = c.once(ctx, s, id) })
+		for i, s := range from {
+			wg.Go(func() { lists[i], errs[i] = c.once(ctx, s.URL, id) })
 		}
 		wg.Wait()
 		found, down = slices.Concat(lists...), nil
 		for i, err := range errs {
 			if err != nil && !errors.Is(err, ErrNone) {
-				down = append(down, fmt.Errorf("%s: %w", config.ServiceName(c.Services[i]), err))
+				down = append(down, fmt.Errorf("%s: %w", from[i].Name(), err))
 			}
 		}
 		// Only wait for a connection if nothing could be reached
-		if len(down) == len(c.Services) {
+		if len(down) == len(from) {
 			return errors.Join(down...)
 		}
 		return nil

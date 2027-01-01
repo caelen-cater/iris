@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"time"
 
 	"github.com/caelen-cater/iris/internal/config"
@@ -66,6 +67,12 @@ func (d *Doctor) Run(ctx context.Context, emit func(Result)) (failed int) {
 	}
 	for _, s := range d.Cfg.Services {
 		checks = append(checks, func(ctx context.Context) Result { return d.service(ctx, s) })
+	}
+	for _, t := range config.Types {
+		if len(d.Cfg.Services) > 0 && !slices.ContainsFunc(d.Cfg.Services, func(s config.Service) bool { return s.Has(t.Key) }) {
+			r := Result{Check: "service"}.warn("None of your services are for "+t.Name, "iris services add --for "+t.Key)
+			checks = append(checks, func(context.Context) Result { return r })
+		}
 	}
 	checks = append(checks, d.Folder, d.Unfinished)
 	for _, m := range d.Cfg.Mirrors {
@@ -158,10 +165,13 @@ func (d *Doctor) Service(ctx context.Context) Result {
 	return r
 }
 
-func (d *Doctor) service(ctx context.Context, service string) Result {
-	name := config.ServiceName(service)
+func (d *Doctor) service(ctx context.Context, service config.Service) Result {
+	name := service.Name()
 	r := Result{Check: "service", State: OK, Detail: name + " is answering"}
-	req, err := http.NewRequestWithContext(ctx, "GET", source.Resource(service, "manifest.json"), nil)
+	if service.For != "" {
+		r.Detail += ", used for " + service.What()
+	}
+	req, err := http.NewRequestWithContext(ctx, "GET", source.Resource(service.URL, "manifest.json"), nil)
 	if err != nil {
 		return r.fail(name+" isn't a valid URL", "iris services")
 	}

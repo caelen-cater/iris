@@ -60,7 +60,7 @@ func setup(t *testing.T) (Worker, config.Config, *int) {
 	}))
 	t.Cleanup(s.Close)
 	c := config.Default()
-	c.DownloadDir, c.Services, c.SearchKey = t.TempDir(), []string{s.URL + "/manifest.json"}, "t"
+	c.DownloadDir, c.Services, c.SearchKey = t.TempDir(), []config.Service{{URL: s.URL + "/manifest.json"}}, "t"
 	q, err := queue.Open()
 	if err != nil {
 		t.Fatal(err)

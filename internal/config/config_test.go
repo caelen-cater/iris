@@ -4,6 +4,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -15,7 +16,7 @@ func TestSaveLoad(t *testing.T) {
 	if err != nil || len(c.Missing()) != 2 {
 		t.Fatalf("no file yet: %v, missing %v", err, c.Missing())
 	}
-	c.SearchKey, c.Services = "a", []string{"http://media.local/key=SECRET/manifest.json", "stremio://two.local"}
+	c.SearchKey, c.Services = "a", []Service{{URL: "http://media.local/key=SECRET/manifest.json"}, {"stremio://two.local", "tv"}}
 	c.DownloadDir = "/lib"
 	c.Mirrors = []Mirror{{Name: "nas", Type: SFTP, Host: "nas.local", Port: 22}, {Name: "b2", Type: S3, Bucket: "films"}}
 	if err := c.Save(); err != nil {
@@ -223,7 +224,7 @@ func TestSearchServer(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	c := Config{Services: []string{"x"}}
+	c := Config{Services: []Service{{URL: "x"}}}
 	for _, bad := range []string{"search.example.com", "ftp://x", "https://", "https://x/3?api_key=1", "https://me:pw@x/3"} {
 		if f.Set(&c, bad) == nil {
 			t.Errorf("%q was allowed", bad)
@@ -265,5 +266,50 @@ func TestOldToken(t *testing.T) {
 		if again, err := Load(); err != nil || again.SearchKey != want {
 			t.Errorf("%s: %q after saving, %v", in, again.SearchKey, err)
 		}
+	}
+}
+
+func TestServiceTypes(t *testing.T) {
+	p := filepath.Join(t.TempDir(), "config.toml")
+	t.Setenv("IRIS_CONFIG", p)
+	// The plain list is how it used to be
+	for in, want := range map[string][]Service{
+		"services = ['https://a', 'https://b']":                                                      {{URL: "https://a"}, {URL: "https://b"}},
+		"[[services]]\nurl = 'https://a'\nfor = 'films, TV'\n[[services]]\nurl = 'https://b'":        {{"https://a", "movies, tv"}, {URL: "https://b"}},
+		"services = ['https://a', {url = 'https://b', for = 'shows'}, {url='https://c', for='all'}]": {{URL: "https://a"}, {"https://b", "tv"}, {URL: "https://c"}},
+	} {
+		os.WriteFile(p, []byte(in), 0o600)
+		c, err := Load()
+		if err != nil || !slices.Equal(c.Services, want) {
+			t.Errorf("%s: %q %v", in, c.Services, err)
+			continue
+		}
+		if err := c.Save(); err != nil {
+			t.Fatal(err)
+		}
+		if c, err = Load(); err != nil || !slices.Equal(c.Services, want) {
+			t.Errorf("saved as %q %v", c.Services, err)
+		}
+	}
+	for in, want := range map[string]string{
+		"services = [{url = 'https://a', types = 'tv'}]":  "types",
+		"services = [{url = 'https://a', for = ['tv']}]":  "text in quotes",
+		"services = [{for = 'tv'}]":                       "no url",
+		"services = [{url = 'https://a', for = 'games'}]": "movies, tv",
+		"services = [7]": "no url",
+	} {
+		os.WriteFile(p, []byte(in), 0o600)
+		if _, err := Load(); err == nil || !strings.Contains(err.Error(), want) {
+			t.Errorf("%s: %v", in, err)
+		}
+	}
+	// Setting them all again keeps what they're for
+	c := Config{Services: []Service{{"https://a", "tv"}, {URL: "https://b"}}}
+	f, _ := FindField("services")
+	if err := f.Set(&c, "https://b https://c https://a"); err != nil || !slices.Equal(c.Services, []Service{{URL: "https://b"}, {URL: "https://c"}, {"https://a", "tv"}}) {
+		t.Errorf("%q %v", c.Services, err)
+	}
+	if got := f.Show(c); got != "b, c, a for TV shows" {
+		t.Error(got)
 	}
 }

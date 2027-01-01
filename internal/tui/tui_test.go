@@ -11,6 +11,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"regexp"
 	"runtime"
 	"strings"
 	"testing"
@@ -155,7 +156,7 @@ func TestFirstRun(t *testing.T) {
 	}
 	press(m, "esc", "enter", url+"/key=SECRETKEY", "enter")
 	c, err := config.Load()
-	if err != nil || len(c.Services) != 1 || c.Services[0] != url+"/key=SECRETKEY" {
+	if err != nil || len(c.Services) != 1 || c.Services[0].URL != url+"/key=SECRETKEY" {
 		t.Errorf("%+v %v", c, err)
 	}
 	press(m, "/settings", "enter")
@@ -164,7 +165,7 @@ func TestFirstRun(t *testing.T) {
 	}
 	// Adding another keeps the first
 	press(m, "down", "down", "enter", "down", "enter", "https://two.example/manifest.json", "enter")
-	if len(m.cfg.Services) != 2 || m.cfg.Services[1] != "https://two.example/manifest.json" {
+	if len(m.cfg.Services) != 2 || m.cfg.Services[1].URL != "https://two.example/manifest.json" {
 		t.Errorf("%q", m.cfg.Services)
 	}
 }
@@ -440,12 +441,21 @@ func TestServiceScreens(t *testing.T) {
 	if s := m.render(); len(m.cfg.Services) != 2 || strings.Contains(s, "SECRETKEY") || !strings.Contains(s, "two.example") {
 		t.Error(s)
 	}
-	press(m, "up", "down", "enter", "down", "enter")
-	if m.cfg.Services[0] != "https://two.example/k=SECRETKEY/manifest.json" {
+	// Adding one opens it
+	press(m, "down", "enter")
+	if s := m.render(); m.cfg.Services[1].For != "tv" || !regexp.MustCompile(`for movies\S*\s+\S*No`).MatchString(s) {
+		t.Error(m.cfg.Services, s)
+	}
+	press(m, "down", "enter")
+	if !m.bad || m.cfg.Services[1].For != "tv" {
+		t.Errorf("used for nothing, %q", m.cfg.Services)
+	}
+	press(m, "up", "enter", "down", "down", "enter")
+	if m.cfg.Services[0].URL != "https://two.example/k=SECRETKEY/manifest.json" || m.cfg.Services[0].For != "" {
 		t.Errorf("didn't move, %q", m.cfg.Services)
 	}
-	press(m, "down", "down", "enter")
-	if c, _ := config.Load(); len(c.Services) != 1 || !strings.HasPrefix(c.Services[0], url) {
+	press(m, "down", "enter")
+	if c, _ := config.Load(); len(c.Services) != 1 || !strings.HasPrefix(c.Services[0].URL, url) {
 		t.Errorf("removed the wrong one, %q", c.Services)
 	}
 }

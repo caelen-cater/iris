@@ -254,7 +254,7 @@ func TestSetup(t *testing.T) {
 	in := strings.Join([]string{"wrong", "n", "tok", "nonsense", e.url, e.dir, "klingon", "en, ja", "", "y"}, "\n") + "\n"
 	code, out, errOut := e.typed(in, "setup")
 	c, err := config.Load()
-	if code != 0 || err != nil || c.SearchKey != "tok" || len(c.Services) != 1 || c.Services[0] != e.url || c.DownloadDir != e.dir || c.Audio != "en, ja" {
+	if code != 0 || err != nil || c.SearchKey != "tok" || len(c.Services) != 1 || c.Services[0].URL != e.url || c.DownloadDir != e.dir || c.Audio != "en, ja" {
 		t.Errorf("%d %+v %v\n%s%s", code, c, err, out, errOut)
 	}
 	if !strings.Contains(out, "TMDB rejected") {
@@ -453,7 +453,7 @@ func TestServices(t *testing.T) {
 	if code, out, _ := e.run("services", "add", "stremio://127.0.0.1:1/key=OTHERSECRET/manifest.json", "--first"); code != 1 || !strings.Contains(out, "fail") || strings.Contains(out, "OTHERSECRET") {
 		t.Errorf("%d %s", code, out)
 	}
-	if c, _ := config.Load(); len(c.Services) != 2 || c.Services[0] != "stremio://127.0.0.1:1/key=OTHERSECRET/manifest.json" {
+	if c, _ := config.Load(); len(c.Services) != 2 || c.Services[0].URL != "stremio://127.0.0.1:1/key=OTHERSECRET/manifest.json" {
 		t.Errorf("%q", c.Services)
 	}
 	// One being down doesn't stop the other
@@ -464,14 +464,39 @@ func TestServices(t *testing.T) {
 	if _, out, _ := e.run("services"); strings.Contains(out, "SECRET") || strings.Count(out, "127.0.0.1") != 2 {
 		t.Error(out)
 	}
-	for _, args := range [][]string{{"add", "not a url"}, {"add", "ftp://x/y"}, {"add", e.url + "/realdebrid=SECRETKEY/manifest.json"}, {"remove", "3"}} {
+	for _, args := range [][]string{{"add", "not a url"}, {"add", "ftp://x/y"}, {"add", e.url + "/realdebrid=SECRETKEY/manifest.json"}, {"remove", "3"}, {"for", "1", "music"}, {"for", "9", "tv"}, {"add", "https://x.example", "--for", "games"}} {
 		if code, _, _ := e.run(append([]string{"services"}, args...)...); code != 2 {
 			t.Errorf("%v gave %d", args, code)
 		}
 	}
+	if code, _, _ := e.run("services", "for", "1", "tv,", "Movies"); code != 0 {
+		t.Error("not changed")
+	}
+	if _, out, _ := e.run("services", "--json"); !strings.Contains(out, `"for":["movies","tv"]`) {
+		t.Error(out)
+	}
 	if code, _, _ := e.run("services", "remove", "1"); code != 0 {
 		t.Error("not removed")
 	}
+	e.run("services", "for", "1", "tv")
+	os.RemoveAll(filepath.Join(e.dir, "Movies"))
+	if _, out, _ := e.run("services"); !strings.Contains(out, "TV shows") {
+		t.Error(out)
+	}
+	if code, out, _ := e.run("get", "movie", "1"); code != 1 || !strings.Contains(out, "none of them are for movies") {
+		t.Errorf("%d %s", code, out)
+	}
+	if _, out, _ := e.run("doctor"); !strings.Contains(out, "None of your services are for movies") {
+		t.Error(out)
+	}
+	if code, _, _ := e.run("services", "add", "https://127.0.0.1:1/films", "--for", "movies"); code != 1 {
+		t.Error("not added")
+	}
+	if c, _ := config.Load(); len(c.Services) != 2 || c.Services[1].For != "movies" {
+		t.Errorf("%q", c.Services)
+	}
+	e.run("services", "remove", "2")
+	e.run("services", "for", "1", "everything")
 	if code, _, err := e.run("config", "set", "rd_key", "x"); code != 2 || !strings.Contains(err, "in its URL") {
 		t.Errorf("%d %s", code, err)
 	}

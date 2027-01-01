@@ -8,6 +8,8 @@ import (
 	"strings"
 	"sync"
 	"testing"
+
+	"github.com/caelen-cater/iris/internal/config"
 )
 
 func TestResource(t *testing.T) {
@@ -43,12 +45,19 @@ func serve(t *testing.T, name, body string, paths *[]string) string {
 	return s.URL + name
 }
 
+func use(urls ...string) (out []config.Service) {
+	for _, u := range urls {
+		out = append(out, config.Service{URL: u})
+	}
+	return out
+}
+
 func TestAsksEveryService(t *testing.T) {
 	var paths []string
 	one := serve(t, "/key=A%7CB/manifest.json", `{"streams":[{"infoHash":"abc"},{"title":"x 720p","url":"http://a/one"}]}`, &paths)
 	two := serve(t, "", `{"streams":[{"description":"y 720p","url":"http://a/two"}]}`, nil)
 	blocked := serve(t, "/SECRETSECRETSECRET", "", nil)
-	c := Client{Services: []string{one, blocked, two}, HTTP: http.DefaultClient}
+	c := Client{Services: use(one, blocked, two), HTTP: http.DefaultClient}
 	got, down, err := c.Movie(context.Background(), "tt1")
 	if err != nil || len(got) != 2 || got[0].URL != "http://a/one" || got[1].Height() != 720 {
 		t.Errorf("%+v %v", got, err)
@@ -59,6 +68,28 @@ func TestAsksEveryService(t *testing.T) {
 	c.Episode(context.Background(), "tt2", 4, 5)
 	if strings.Join(paths, " ") != "/key=A%7CB/stream/movie/tt1.json /key=A%7CB/stream/series/tt2:4:5.json" {
 		t.Error(paths)
+	}
+}
+
+func TestAsksTheRightServices(t *testing.T) {
+	var films, both []string
+	c := Client{HTTP: http.DefaultClient, Services: []config.Service{
+		{URL: serve(t, "", `{"streams":[]}`, &films), For: "movies"},
+		{URL: serve(t, "", `{"streams":[{"title":"720p","url":"http://a/x"}]}`, &both)},
+	}}
+	// The second has what the first doesn't
+	if got, down, err := c.Movie(t.Context(), "tt1"); err != nil || len(got) != 1 || len(down) != 0 {
+		t.Errorf("%+v %v %v", got, down, err)
+	}
+	if got, _, err := c.Episode(t.Context(), "tt1", 1, 1); err != nil || len(got) != 1 {
+		t.Errorf("%+v %v", got, err)
+	}
+	if len(films) != 1 || len(both) != 2 {
+		t.Errorf("asked for %q and %q", films, both)
+	}
+	c.Services = c.Services[:1]
+	if _, _, err := c.Episode(t.Context(), "tt1", 1, 1); !errors.Is(err, ErrNone) || !strings.Contains(err.Error(), "none of them are for TV shows") || len(films) != 1 {
+		t.Error(err)
 	}
 }
 
@@ -74,7 +105,7 @@ func TestNothingFound(t *testing.T) {
 		{[]string{blocked}, false, "blocked"}, {[]string{torrents}, false, "only has links"},
 		{[]string{"http://127.0.0.1:1/SECRET"}, false, "can't be reached"}, {[]string{"http://bad host/SECRET"}, false, "not a valid URL"},
 	} {
-		_, _, err := Client{Services: c.services, HTTP: http.DefaultClient}.Movie(context.Background(), "tt1")
+		_, _, err := Client{Services: use(c.services...), HTTP: http.DefaultClient}.Movie(context.Background(), "tt1")
 		if err == nil || errors.Is(err, ErrNone) != c.none || !strings.Contains(err.Error(), c.want) || strings.Contains(err.Error(), "SECRET") || strings.Contains(err.Error(), "\n") {
 			t.Errorf("%s: %v", c.want, err)
 		}
@@ -162,7 +193,7 @@ func TestTorrents(t *testing.T) {
 	const hash = "11ea02584fa6351956f35671962ab46354d99060"
 	s := serve(t, "", `{"streams":[{"name":"1080p","infoHash":"`+hash+`","fileIdx":3,"sources":["tracker:udp://a.example:1/announce","dht:`+hash+`"],"behaviorHints":{"filename":"x.mkv","videoSize":5}},
 		{"name":"1080p","url":"magnet:?xt=urn:btih:`+hash+`"},{"name":"1080p","url":"http://a/both","infoHash":"`+hash+`"},{"name":"4k","infoHash":"`+hash+`"},{"name":"none"}]}`, nil)
-	got, _, err := Client{Services: []string{s}, HTTP: http.DefaultClient}.Movie(t.Context(), "tt1")
+	got, _, err := Client{Services: use(s), HTTP: http.DefaultClient}.Movie(t.Context(), "tt1")
 	if err != nil || len(got) != 4 {
 		t.Fatalf("%+v %v", got, err)
 	}
