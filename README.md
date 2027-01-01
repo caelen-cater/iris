@@ -47,7 +47,7 @@ go build ./cmd/iris
 iris setup
 ```
 
-It asks for your TMDB token, a Stremio add-on and a download folder. Real-Debrid is optional. After that, just run `iris`.
+It asks for your TMDB token, a Stremio add-on and a download folder. After that, just run `iris`.
 
 If something isn't working, run `iris doctor`.
 
@@ -63,7 +63,7 @@ If something isn't working, run `iris doctor`.
 | `iris queue` | Shows the queue. Also `pause`, `resume`, `retry`, `remove` and `run` |
 | `iris missing` | Downloads episodes missing from your library |
 | `iris check --fix` | Finds broken files and downloads them again |
-| `iris services` | Shows your add-ons. Also `add` and `remove` |
+| `iris services` | Shows your add-ons. Also `add`, `for` and `remove` |
 | `iris mirrors` | Shows where finished files are sent. Also `add` and `remove` |
 | `iris worker install` | Runs the queue in the background |
 | `iris config` | Shows your settings |
@@ -88,19 +88,25 @@ iris services add https://example.com/manifest.json
 
 Any Stremio add-on works, with direct links or torrents. If the add-on has a settings page, set it up there first and copy the link it gives you, including your debrid key if it needs one.
 
-You can add more than one. Iris checks all of them, and your order decides who goes first when they have the same quality.
+You can add more than one. Iris checks all of them, and your order decides who goes first when they have the same quality. If one doesn't have it or is down, the others get used.
+
+If one only has films or shows, add it with `--for movies` or `--for tv` and it won't get asked for anything else. You can change that later:
+
+```bash
+iris services for 2 tv
+```
 
 ## Torrents
 
 Iris downloads torrents by itself, so you don't need another app. Everyone else in the torrent can see your IP address, and Iris uploads to them at up to 1 MB/s until your download is done.
 
-If you have Real-Debrid, add your key and it downloads them for you instead:
+If you set a proxy, torrents only go through that, so people see its IP address and not yours:
 
 ```bash
-iris config set rd_key
+iris config set proxy
 ```
 
-With a key, every torrent goes through Real-Debrid, and Iris never does it itself. Torrents can't go through a proxy, so if you have one set you'll need a key.
+A `socks5` proxy that does UDP is best. Without UDP, Iris finds fewer people, and some torrents won't work at all. `iris doctor` tells you if yours does it.
 
 ## Search
 
@@ -127,9 +133,11 @@ It tries up to 5 copies before giving up on a quality, and skips videos that are
 ## Files
 
 ```
-Film (1968) [10331].mkv
-Show [1234]/Season 1/Show - S01E02 - Episode [1234].mkv
+Movies/Film (1968) [10331]/Film (1968) [10331].mkv
+TV Shows/Show [1234]/Season 1/Show - S01E02 - Episode [1234].mkv
 ```
+
+Each type has its own folder, so you can give each one to a different media server. Anything you already had stays where it is, and new episodes go with the rest of the show.
 
 Downloads go in a `Downloading` folder next to your library, and move over once they're complete. They download in order, so you can watch most files before they finish. Some MP4s won't open until they're done.
 
