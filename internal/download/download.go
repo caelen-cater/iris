@@ -45,6 +45,8 @@ type Getter struct {
 	Limit    *throttle.Limiter
 	// How long to look for someone sharing a torrent, and to wait if they all go quiet
 	Meet, Quiet time.Duration
+	// Gap between tries while nobody is connected
+	Again time.Duration
 	// Torrents connect through this, HTTP already has it
 	Proxy *url.URL
 	// Change how torrents connect, for tests
@@ -53,7 +55,7 @@ type Getter struct {
 
 func New(c *http.Client) Getter {
 	return Getter{HTTP: c, Wait: time.Second, MaxWait: 20 * time.Second, Stall: 45 * time.Second, Patience: 30 * time.Minute, Limit: throttle.Shared,
-		Meet: 2 * time.Minute, Quiet: 5 * time.Minute}
+		Meet: 2 * time.Minute, Quiet: 5 * time.Minute, Again: 5 * time.Second}
 }
 
 var ErrStalled = errors.New("download stalled")

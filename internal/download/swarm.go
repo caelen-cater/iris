@@ -5,9 +5,11 @@ import (
 	"errors"
 	"io"
 	"log/slog"
+	"net"
 	"os"
 	"path"
 	"strings"
+	"sync"
 	"time"
 
 	alog "github.com/anacrolix/log"
@@ -69,6 +71,10 @@ func (g Getter) join(ctx context.Context, t torrent.Torrent) (*swarm, error) {
 			return nil, err
 		}
 	}
+	// Let it finish starting, it can forget to ask the trackers otherwise
+	netx.Sleep(ctx, 50*time.Millisecond)
+	known := &people{seen: map[string]bool{}}
+	s.AddDialer(known)
 	netx.Debugf("torrent %s, asking %d trackers", t.Hash, len(t.Trackers))
 	var tiers [][]string
 	for _, x := range t.Trackers {
@@ -82,6 +88,7 @@ func (g Getter) join(ctx context.Context, t torrent.Torrent) (*swarm, error) {
 		s.Client.Close()
 		return nil, err
 	}
+	go known.again(s, g.Again)
 	select {
 	case <-s.GotInfo():
 	case <-ctx.Done():
@@ -107,6 +114,42 @@ func (g Getter) join(ctx context.Context, t torrent.Torrent) (*swarm, error) {
 		return nil, err
 	}
 	return s, nil
+}
+
+// People remembers everyone it tried to connect to, the library forgets them if they say no once
+type people struct {
+	mu   sync.Mutex
+	seen map[string]bool
+}
+
+func (p *people) DialerNetwork() string { return "tcp" }
+
+func (p *people) Dial(_ context.Context, addr string) (net.Conn, error) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.seen[addr] = true
+	return nil, errors.ErrUnsupported
+}
+
+// Try everyone again while nobody is connected
+func (p *people) again(s *swarm, gap time.Duration) {
+	for {
+		select {
+		case <-s.Client.Closed():
+			return
+		case <-time.After(gap):
+		}
+		if st := s.Torrent.Stats(); st.ActivePeers+st.HalfOpenPeers+st.PendingPeers > 0 {
+			continue
+		}
+		p.mu.Lock()
+		var all []bt.PeerInfo
+		for a := range p.seen {
+			all = append(all, bt.PeerInfo{Addr: bt.StringAddr(a)})
+		}
+		p.mu.Unlock()
+		s.AddPeers(all)
+	}
 }
 
 // Look finds the size and format without downloading the file

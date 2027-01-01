@@ -5,10 +5,13 @@ import (
 	"context"
 	"encoding/binary"
 	"errors"
+	"io"
 	"io/fs"
 	"math/rand/v2"
+	"net"
 	"os"
 	"path/filepath"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -29,7 +32,7 @@ func movie(size int) []byte {
 
 func swarmed(t *testing.T) (Getter, string) {
 	g := New(nil)
-	g.Limit, g.Meet, g.Quiet, g.Swarm = throttle.New(), 20*time.Second, 20*time.Second, faketorrent.Local
+	g.Limit, g.Meet, g.Quiet, g.Again, g.Swarm = throttle.New(), 20*time.Second, 20*time.Second, 200*time.Millisecond, faketorrent.Local
 	return g, filepath.Join(t.TempDir(), "Film")
 }
 
@@ -124,6 +127,42 @@ func TestTorrentProblems(t *testing.T) {
 	ask.Hash = "11ea02584fa6351956f35671962ab46354d99060"
 	if _, err := g.Torrent(t.Context(), ask, base, Options{}); err != ErrNobody {
 		t.Errorf("nobody sharing it: %v", err)
+	}
+}
+
+// One person sharing it, who hangs up on the first few tries
+func TestTorrentTriesAgain(t *testing.T) {
+	video := movie(600_000)
+	s := faketorrent.New(t, map[string][]byte{"film.mp4": video})
+	l, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer l.Close()
+	s.Claim = l.Addr().String()
+	var tries atomic.Int32
+	go func() {
+		for {
+			c, err := l.Accept()
+			if err != nil {
+				return
+			}
+			out, err := net.Dial("tcp", s.Addr())
+			if tries.Add(1) < 4 || err != nil {
+				c.Close()
+				continue
+			}
+			go func() { io.Copy(out, c); out.Close() }()
+			go func() { io.Copy(c, out); c.Close() }()
+		}
+	}()
+	g, base := swarmed(t)
+	file, err := g.Torrent(t.Context(), torrent.Torrent{Hash: s.Hash, Trackers: []string{s.Tracker}, Index: -1}, base, Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, _ := os.ReadFile(file); !bytes.Equal(got, video) || tries.Load() < 4 {
+		t.Errorf("%d bytes after %d tries", len(got), tries.Load())
 	}
 }
 

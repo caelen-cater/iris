@@ -46,7 +46,7 @@ func pack(t *testing.T) (r *Runner, one, two []byte, events func() []Event) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	r.TMDB.Base, r.Get.Swarm, r.Get.Meet = s.URL+"/3", faketorrent.Local, 20*time.Second
+	r.TMDB.Base, r.Get.Swarm, r.Get.Meet, r.Get.Again = s.URL+"/3", faketorrent.Local, 20*time.Second, 200*time.Millisecond
 	r.PendingGap, r.PendingFor = 20*time.Millisecond, 5*time.Second
 	return r, one, two, func() []Event { return got }
 }
