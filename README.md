@@ -47,7 +47,7 @@ go build ./cmd/iris
 iris setup
 ```
 
-It asks for your TMDB token, a Stremio add-on and a download folder. After that, just run `iris`.
+It asks for your [Nomdex key](https://nomdex.org/keys), a Stremio add-on and a download folder. After that, just run `iris`.
 
 If something isn't working, run `iris doctor`.
 
@@ -57,9 +57,9 @@ If something isn't working, run `iris doctor`.
 |---|---|
 | `iris` | Opens the full-screen version |
 | `iris search <title or id>` | Finds a film or show |
-| `iris get movie 775` | Downloads a film |
-| `iris get tv <tmdb id> -s 1 -e 2-5` | Downloads episodes |
-| `iris add tv <tmdb id>` | Adds to the queue |
+| `iris get 1p9qs3jb` | Downloads a film or show |
+| `iris get <id> -s 1 -e 2-5` | Downloads episodes |
+| `iris add <id>` | Adds to the queue |
 | `iris queue` | Shows the queue. Also `pause`, `resume`, `retry`, `remove` and `run` |
 | `iris missing` | Downloads episodes missing from your library |
 | `iris check --fix` | Finds broken files and downloads them again |
@@ -110,19 +110,17 @@ A `socks5` proxy that does UDP is best. Without UDP, Iris finds fewer people, an
 
 ## Search
 
-You can search by title or by TMDB ID. A film and a show can have the same ID, so you might get both.
+Iris searches [Nomdex](https://nomdex.org), and `search_key` is your Nomdex key. Everything on there has its own ID, like `1p9qs3jb`, so one ID is always one film or show.
 
-Iris searches TMDB, and `search_key` is your TMDB token. You can use your own server instead, like one that only shows what your service has:
+IDs and links from IMDb, TMDB and other sites work too, like `tt0063350` or `tmdb:movie:10331`. TMDB can use the same number for a film and a show, so if you search for just the number you might get both.
+
+You can use your own server instead, like one that only shows what your service has:
 
 ```bash
-iris config set search_url https://example.com/3
+iris config set search_url https://example.com/v1
 ```
 
-Changing the server removes the old key, so your TMDB token never gets sent to it. If the new one needs a key, set `search_key` again. It has to answer these the same way TMDB does:
-
-- `/search/multi`
-- `/movie/{id}` and `/tv/{id}`, with `external_ids`
-- `/tv/{id}/season/{number}`
+It has to be [Nomdex compatible](https://nomdex.org/docs/compatibility) and have search. Changing the server removes the old key, so your Nomdex key never gets sent to it. If the new one needs a key, set `search_key` again.
 
 ## Quality
 
@@ -133,8 +131,8 @@ It tries up to 5 copies before giving up on a quality, and skips videos that are
 ## Files
 
 ```
-Movies/Film (1968) [10331]/Film (1968) [10331].mkv
-TV Shows/Show [1234]/Season 1/Show - S01E02 - Episode [1234].mkv
+Movies/Film (1968) [1p9qs3jb]/Film (1968) [1p9qs3jb].mkv
+TV Shows/Show [ex4mp7e5]/Season 1/Show - S01E02 - Episode [ex4mp7e5].mkv
 ```
 
 Each type has its own folder, so you can give each one to a different media server. Anything you already had stays where it is, and new episodes go with the rest of the show.
@@ -221,7 +219,7 @@ ready = ['vlc "$IRIS_FILE" &']
 | `resumed` | Carried on |
 | `queue-finished` | Nothing left to download |
 
-You can use `IRIS_EVENT`, `IRIS_TITLE`, `IRIS_YEAR`, `IRIS_TYPE`, `IRIS_TMDB_ID`, `IRIS_SEASON`, `IRIS_EPISODE`, `IRIS_QUALITY`, `IRIS_SIZE`, `IRIS_FILE` and `IRIS_ERROR`. The same info is sent as JSON on stdin. Keep the quotes around them, since titles can have anything in them.
+You can use `IRIS_EVENT`, `IRIS_TITLE`, `IRIS_YEAR`, `IRIS_TYPE`, `IRIS_ID`, `IRIS_TMDB_ID`, `IRIS_SEASON`, `IRIS_EPISODE`, `IRIS_QUALITY`, `IRIS_SIZE`, `IRIS_FILE` and `IRIS_ERROR`. The same info is sent as JSON on stdin. Keep the quotes around them, since titles can have anything in them.
 
 Hooks use `sh`, or PowerShell on Windows. They get 30 seconds, which you can change with `hook_timeout`. Test them with `iris hooks test finished`, or skip them with `--no-hooks`.
 
