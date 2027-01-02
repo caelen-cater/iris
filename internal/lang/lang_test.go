@@ -10,6 +10,9 @@ func TestParse(t *testing.T) {
 	if err != nil || !reflect.DeepEqual(got, []string{"en", "ja", "fr"}) {
 		t.Errorf("%v %v", got, err)
 	}
+	if got, err := Parse("eng en-US english"); err != nil || !reflect.DeepEqual(got, []string{"en"}) {
+		t.Errorf("%v %v", got, err)
+	}
 	if _, err := Parse("klingon"); err == nil {
 		t.Error("accepted nonsense")
 	}

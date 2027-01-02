@@ -19,13 +19,13 @@ it italian ita IT
 pt portuguese por PT BR
 ru russian rus RU
 ko korean kor KR
-zh chinese chi,zho CN TW HK
+zh chinese chi,zho,cmn,yue CN TW HK
 hi hindi hin IN
 ar arabic ara SA AE EG
 nl dutch dut,nld NL
 pl polish pol PL
 sv swedish swe SE
-no norwegian nor NO
+no norwegian nor,nob,nno NO
 da danish dan DK
 fi finnish fin FI
 tr turkish tur TR
@@ -58,14 +58,19 @@ func load() (words, codes, flags map[string]string) {
 	return
 }
 
+// Look up a name or code, regions like en-US count as the language
+func known(w string) string {
+	if w, _, _ = strings.Cut(strings.ReplaceAll(w, "_", "-"), "-"); byWord[strings.ToLower(w)] != "" {
+		return byWord[strings.ToLower(w)]
+	}
+	return byCode[strings.ToUpper(w)]
+}
+
 // Read a list like "en, Japanese" into two letter codes
 func Parse(s string) ([]string, error) {
 	var out []string
 	for _, w := range strings.FieldsFunc(s, func(r rune) bool { return r == ',' || unicode.IsSpace(r) }) {
-		c := byWord[strings.ToLower(w)]
-		if c == "" {
-			c = byCode[strings.ToUpper(w)]
-		}
+		c := known(w)
 		if c == "" {
 			return nil, fmt.Errorf("%q isn't a language Iris knows, use codes like en, ja", w)
 		}
