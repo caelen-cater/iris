@@ -73,7 +73,7 @@ func (e answered) Unwrap() error { return e.error }
 func (g Getter) Fetch(ctx context.Context, rawURL, base string, o Options) (string, error) {
 	// Can't carry on from half a torrent
 	if m, ok := read(base); ok && m.Torrent != "" {
-		discard(base)
+		Discard(base)
 	}
 	best, _ := resumable(base, o.For)
 	gained, wait, answers := time.Now(), g.Wait, 0
@@ -196,11 +196,11 @@ func (g Getter) attempt(ctx context.Context, rawURL, base string, o Options, p f
 		var start, end int64
 		if _, err := fmt.Sscanf(res.Header.Get("Content-Range"), "bytes %d-%d/%d", &start, &end, &now.Size); err != nil ||
 			start != have || now.Size != old.Size || now.ETag != old.ETag {
-			discard(base)
+			Discard(base)
 			return answered{errors.New("file changed on the server")}
 		}
 	case http.StatusRequestedRangeNotSatisfiable:
-		discard(base)
+		Discard(base)
 		return answered{errors.New("file changed on the server")}
 	case http.StatusUnauthorized, http.StatusForbidden, http.StatusNotFound, http.StatusGone, http.StatusUnavailableForLegalReasons:
 		return refused{netx.Refuse(res)}
@@ -229,7 +229,7 @@ func (g Getter) attempt(ctx context.Context, rawURL, base string, o Options, p f
 			return refused{library.ErrNotVideo}
 		}
 		if last, ok := read(base); ok && last.Ext != now.Ext {
-			discard(base)
+			Discard(base)
 		}
 	}
 	file := base + now.Ext

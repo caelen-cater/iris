@@ -46,7 +46,8 @@ func (m meta) write(base string) error {
 	return os.WriteFile(notes(base), b, 0o644)
 }
 
-func discard(base string) {
+// Discard deletes an unfinished file
+func Discard(base string) {
 	if m, ok := read(base); ok {
 		os.Remove(base + m.Ext)
 	}
@@ -96,7 +97,7 @@ func finish(base string, o Options) (string, error) {
 		err = o.Check(file)
 	}
 	if err != nil {
-		discard(base)
+		Discard(base)
 		os.Remove(file)
 		return "", err
 	}

@@ -151,9 +151,18 @@ func TestStoppedThenCarriesOn(t *testing.T) {
 	if _, err := os.Stat(filepath.Join(filepath.Dir(r.Cfg.DownloadDir), "Downloading", "Film (1960) [fake0001].mp4")); err != nil {
 		t.Error("can't be watched under its real name:", err)
 	}
+	// Left from when it had a TMDB ID
+	unfinished := filepath.Join(filepath.Dir(r.Cfg.DownloadDir), "Downloading")
+	for _, f := range []string{"Film (1960) [1].mp4", "Film (1960) [2].mp4"} {
+		os.WriteFile(filepath.Join(unfinished, f), body[:9], 0o644)
+		os.WriteFile(filepath.Join(unfinished, "."+strings.TrimSuffix(f, ".mp4")+".json"), []byte(`{"size":99,"ext":".mp4"}`), 0o644)
+	}
 	r.On = func(Event) {}
 	if err := r.Run(context.Background(), Request{Kind: nomdex.Movie, ID: fakenomdex.ID(1)}); err != nil {
 		t.Fatal(err)
+	}
+	if left, _ := filepath.Glob(filepath.Join(unfinished, "Film*")); len(left) != 1 || filepath.Base(left[0]) != "Film (1960) [2].mp4" {
+		t.Errorf("left %q", left)
 	}
 	if got := log(); got[0] != "resumed Downloading" || got[len(got)-1] != "finished Film (1960) [fake0001]" {
 		t.Errorf("%q", got)

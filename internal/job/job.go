@@ -578,6 +578,10 @@ func (r *Runner) fetch(ctx context.Context, m nomdex.Media, t target, want sourc
 	}
 	work := filepath.Join(dir, filepath.Base(t.base))
 	request := fmt.Sprint(want.Height, want.HDR, want.Codecs, want.Audio, want.Subs, t.base)
+	// Delete ones left from before its ID changed, they can't carry on
+	for _, id := range m.Old {
+		download.Discard(filepath.Join(dir, strings.Replace(filepath.Base(t.base), "["+m.ID+"]", "["+id+"]", 1)))
+	}
 	file, ok := download.Finished(work, request)
 	if ok {
 		t.life.reuse()

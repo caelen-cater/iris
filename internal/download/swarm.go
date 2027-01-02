@@ -177,13 +177,13 @@ func extension(name string) string {
 func (g Getter) Torrent(ctx context.Context, t torrent.Torrent, base string, o Options) (string, error) {
 	old, ok := read(base)
 	if ok && (old.For != o.For || (!old.Done && old.Torrent != t.Hash)) {
-		discard(base)
+		Discard(base)
 		old = meta{}
 	}
 	if !old.Done && (old.Have == 0 || old.Have < old.Size) {
 		if err := g.gather(ctx, t, base, old, o); err != nil {
 			if m, ok := read(base); ok && m.Have == 0 {
-				discard(base)
+				Discard(base)
 			}
 			return "", err
 		}
