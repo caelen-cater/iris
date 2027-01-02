@@ -171,12 +171,14 @@ Change them in `iris`, or with `iris config set quality 1080p`.
 | `quality` | `1080p` | `best` for the highest |
 | `hdr` | `yes` | `yes`, `no`, or a list from `dv`, `hdr10+`, `hdr10` and `hlg` |
 | `codecs` | `av1, hevc, h264` | In order, `vp9` works too |
-| `audio_languages` | `en, ja` | In order, comes before quality |
+| `audio_languages` | `en, ja` | In order, comes before quality. `eng` and `english` work too |
 | `subtitle_languages` | `en` | In order |
 | `parallel` | `3` | Downloads at once |
 | `priority` | `1` | Episodes to finish before the rest start |
 | `speed_limit` | `10MB/s` | Shared by all downloads |
 | `speed_limit_hours` | `08:00-23:00` | When the limit is on, empty for always |
+
+MKV and MP4 files play in those languages by default, as long as they're in the file.
 
 `iris config` shows the rest, including proxies. Everything is saved in `~/.config/iris/config.toml`.
 

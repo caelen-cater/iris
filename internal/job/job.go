@@ -598,7 +598,7 @@ func (r *Runner) fetch(ctx context.Context, m nomdex.Media, t target, want sourc
 	} else {
 		r.On(Event{Status: Starting, Label: t.label, Total: -1})
 		err = r.streams(ctx, m, t, want, download.Unfinished(work, request), func(st source.Stream, runtime time.Duration) (err error) {
-			file, err = r.stream(ctx, st, t, work, request, runtime)
+			file, err = r.stream(ctx, st, t, want, work, request, runtime)
 			return err
 		})
 		if err != nil {
@@ -733,7 +733,7 @@ func (r *Runner) look(ctx context.Context, s store, m nomdex.Media, t target, wa
 			defer os.RemoveAll(tmp)
 			quiet := *r
 			quiet.On = func(Event) {}
-			if _, err := quiet.stream(ctx, st, t, filepath.Join(tmp, "clip"), "", runtime); err != nil {
+			if _, err := quiet.stream(ctx, st, t, want, filepath.Join(tmp, "clip"), "", runtime); err != nil {
 				return err
 			}
 		}
@@ -779,9 +779,10 @@ func (r *Runner) from(ctx context.Context, st source.Stream, t target, base stri
 	return r.Get.Torrent(ctx, t.number(tor), base, o)
 }
 
-func (r *Runner) stream(ctx context.Context, st source.Stream, t target, base, request string, runtime time.Duration) (string, error) {
+func (r *Runner) stream(ctx context.Context, st source.Stream, t target, want source.Prefs, base, request string, runtime time.Duration) (string, error) {
 	e := Event{Label: t.label, From: st.From, To: t.to, Total: -1}
-	if _, ok := st.Torrent(); ok {
+	_, shared := st.Torrent()
+	if shared {
 		e.From += ", as a torrent"
 	}
 	if h := st.Height(); h > 0 {
@@ -790,13 +791,24 @@ func (r *Runner) stream(ctx context.Context, st source.Stream, t target, base, r
 	if t.life != nil {
 		t.life.runtime = runtime
 	}
-	from := ""
+	from, ready := "", false
+	// Play the right languages by default, whoever made the file picked others
+	prefer := func(file string, have int64) {
+		var err error
+		if ready, err = library.Prefer(file, have, want.Audio, want.Subs); err != nil {
+			netx.Debugf("left the default tracks alone in %s: %v", t.label, err)
+		}
+	}
 	return r.from(ctx, st, t, base, download.Options{
 		For:    request,
 		Stream: streamName(st),
 		Named:  func(n string) { from = n },
 		Progress: func(file string, d, n int64) {
 			e.Status, e.Note, e.File, e.Done, e.Total = Fetching, "", file, d, n
+			// Do it early for watching now, but not to torrents while they're shared
+			if !ready && !shared && d < 64<<20 {
+				prefer(file, d)
+			}
 			r.On(e)
 			t.life.progress(file, e.Quality, d, n)
 		},
@@ -811,7 +823,11 @@ func (r *Runner) stream(ctx context.Context, st source.Stream, t target, base, r
 				return err
 			}
 			if !ok {
-				return rightLength(library.Duration(file), runtime)
+				err := rightLength(library.Duration(file), runtime)
+				if st, serr := os.Stat(file); err == nil && serr == nil {
+					prefer(file, st.Size())
+				}
+				return err
 			}
 			switch n.Kind {
 			case notice.Pending:

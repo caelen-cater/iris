@@ -66,6 +66,23 @@ func known(w string) string {
 	return byCode[strings.ToUpper(w)]
 }
 
+// Track gives the language of a track in a video, from its code or else its name
+func Track(code, name string) string {
+	switch code = strings.ToLower(strings.TrimSpace(code)); code {
+	case "", "und", "unk", "mis", "mul":
+	default:
+		return known(code)
+	}
+	words := letters.FindAllString(name, -1)
+	if len(words) == 1 {
+		return known(words[0])
+	}
+	if found := scan(name); len(found) > 0 {
+		return found[0]
+	}
+	return ""
+}
+
 // Read a list like "en, Japanese" into two letter codes
 func Parse(s string) ([]string, error) {
 	var out []string

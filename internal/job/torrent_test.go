@@ -25,9 +25,9 @@ func clipOf(size int, fill byte) []byte {
 }
 
 // Serve a show where the only links are one torrent with both episodes in it
-func pack(t *testing.T) (r *Runner, one, two []byte, events func() []Event) {
+func pack(t *testing.T, clip func(int, byte) []byte) (r *Runner, one, two []byte, events func() []Event) {
 	t.Setenv("XDG_STATE_HOME", t.TempDir())
-	one, two = clipOf(700_000, 1), clipOf(800_000, 2)
+	one, two = clip(700_000, 1), clip(800_000, 2)
 	seed := faketorrent.New(t, map[string][]byte{"Show.S01E01.mp4": one, "Show.S01E02.mp4": two, "notes.txt": []byte("hi")})
 	nomdex := fakenomdex.Handler(fakenomdex.Show(1, "Show", fakenomdex.Episode(1, 1, "x", "1990-01-01"), fakenomdex.Episode(1, 2, "y", "1990-01-08")))
 	s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -64,7 +64,7 @@ func saved(t *testing.T, r *Runner, one, two []byte) {
 }
 
 func TestTorrentPack(t *testing.T) {
-	r, one, two, events := pack(t)
+	r, one, two, events := pack(t, clipOf)
 	if err := r.Run(t.Context(), Request{Kind: nomdex.TV, ID: fakenomdex.ID(1), DryRun: true}); err != nil {
 		t.Fatal(err)
 	}
@@ -82,7 +82,7 @@ func TestTorrentPack(t *testing.T) {
 }
 
 func TestTorrentKeepsToProxy(t *testing.T) {
-	r, _, _, _ := pack(t)
+	r, _, _, _ := pack(t, clipOf)
 	c := r.Cfg
 	c.Proxy = "127.0.0.1:9"
 	through, err := New(c, nil)

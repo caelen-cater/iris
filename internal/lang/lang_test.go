@@ -40,3 +40,27 @@ func TestFind(t *testing.T) {
 		}
 	}
 }
+
+func TestTrack(t *testing.T) {
+	for _, c := range []struct{ code, name, want string }{
+		{"eng", "", "en"},
+		{"en", "", "en"},
+		{"en-GB", "", "en"},
+		{"ENG", "Japanese", "en"},
+		{"deu", "", "de"},
+		{"ger", "", "de"},
+		{"pt-BR", "", "pt"},
+		{"nob", "", "no"},
+		{"tam", "English", ""},
+		{"und", "eng", "en"},
+		{"", "EN", "en"},
+		{"und", "English SDH", "en"},
+		{"und", "[JPN] 2.0", "ja"},
+		{"und", "Stereo", ""},
+		{"", "", ""},
+	} {
+		if got := Track(c.code, c.name); got != c.want {
+			t.Errorf("%q %q: %q instead of %q", c.code, c.name, got, c.want)
+		}
+	}
+}
