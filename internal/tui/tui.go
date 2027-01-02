@@ -35,7 +35,6 @@ const (
 	home screen = iota
 	results
 	queued
-	item
 	settings
 	damaged
 	health
@@ -45,8 +44,10 @@ const (
 
 type row struct {
 	title, detail string
-	bad           bool
-	act           func() tea.Cmd
+	// Tells rows with the same title apart
+	key string
+	bad bool
+	act func() tea.Cmd
 	// Change it with the left and right keys
 	turn func(by int)
 }
@@ -89,7 +90,6 @@ type model struct {
 	found     []nomdex.Media
 	broken    []job.Damaged
 	results   []doctor.Result
-	picked    int
 	sheet     *sheet
 	pages     []page
 	way       poster.Way
@@ -284,8 +284,7 @@ func (m *model) handle(msg tea.Msg) tea.Cmd {
 		m.few = msg.Profile < colorprofile.TrueColor
 		return nil
 	case tickMsg:
-		m.refresh()
-		m.cur = max(0, min(m.cur, len(m.rows())-1))
+		m.keep(m.refresh)
 		return tick()
 	case workerMsg:
 		m.mine = false
@@ -346,7 +345,7 @@ func (m *model) handle(msg tea.Msg) tea.Cmd {
 		m.busy, m.results = "", msg
 		return m.open(health)
 	case newerMsg:
-		m.newer = string(msg)
+		m.keep(func() { m.newer = string(msg) })
 		return nil
 	case updatedMsg:
 		m.busy = ""
@@ -362,7 +361,7 @@ func (m *model) handle(msg tea.Msg) tea.Cmd {
 		return nil
 	case doneMsg:
 		m.busy = ""
-		m.refresh()
+		m.keep(m.refresh)
 		if msg.err != nil {
 			m.fail(msg.err)
 		} else {
@@ -397,8 +396,6 @@ func (m *model) key(k tea.KeyPressMsg) tea.Cmd {
 		switch {
 		case len(m.pages) > 0:
 			return m.back()
-		case m.at == item:
-			return m.open(queued)
 		case m.at == details:
 			m.open(results)
 			m.cur = max(slices.IndexFunc(m.found, func(x nomdex.Media) bool { return x.ID == m.sheet.ID }), 0)
@@ -517,26 +514,7 @@ func (m *model) rows() []row {
 	case details:
 		return m.sheetRows()
 	case home:
-		if len(m.cfg.Missing()) > 0 {
-			return []row{
-				{title: "Set up Iris", detail: "A Nomdex key and a Stremio add-on", act: m.setUp},
-				{title: "All settings", act: func() tea.Cmd { return m.open(settings) }},
-			}
-		}
-		bg := "Off, downloads only run while Iris is open"
-		if m.installed {
-			bg = "On, downloads run on their own"
-		}
-		out = []row{
-			{title: "Queue", detail: m.counts(), act: func() tea.Cmd { return m.open(queued) }},
-			{title: "Fill missing episodes", detail: "For every show you have", act: m.fillGaps},
-			{title: "Check for damaged files", detail: m.cfg.DownloadDir, act: func() tea.Cmd { return m.check("") }},
-			{title: "Background worker", detail: bg, act: m.toggleWorker},
-			{title: "Settings", detail: about, act: func() tea.Cmd { return m.open(settings) }},
-		}
-		if m.newer != "" {
-			out = append(out, row{title: "Update Iris", detail: m.newer + " is out, you have " + m.version, act: m.update})
-		}
+		return append(m.menu(), m.running()...)
 	case results:
 		for _, x := range m.found {
 			kind := "Film"
@@ -556,53 +534,12 @@ func (m *model) rows() []row {
 		}
 		for _, it := range m.items {
 			it.State = it.Status(m.held)
-			r := row{title: it.Title, detail: describe(it), bad: it.Error != "" && it.State != queue.Running && it.State != queue.Held}
-			r.act = func() tea.Cmd {
-				m.picked = it.ID
-				return m.open(item)
-			}
-			out = append(out, r)
+			out = append(out, row{
+				title: it.Title, detail: describe(it), key: strconv.Itoa(it.ID),
+				bad: it.Error != "" && it.State != queue.Running && it.State != queue.Held,
+				act: func() tea.Cmd { return m.options(it.ID, "") },
+			})
 		}
-	case item:
-		i := slices.IndexFunc(m.items, func(it queue.Item) bool { return it.ID == m.picked })
-		if i < 0 {
-			return []row{{title: "Finished", detail: "Back to the queue", act: func() tea.Cmd { return m.open(queued) }}}
-		}
-		it := m.items[i]
-		act := func(note string, fn func(int) error) func() tea.Cmd {
-			return func() tea.Cmd {
-				if err := fn(it.ID); err != nil {
-					m.fail(err)
-					return nil
-				}
-				m.say(note + " " + it.Title)
-				m.refresh()
-				return m.open(queued)
-			}
-		}
-		hold := func(on bool) func(int) error {
-			return func(id int) error {
-				_, _, err := worker.Pause(m.q, m.hooks, id, on)
-				return err
-			}
-		}
-		first := row{title: "Pause", detail: it.Title, act: act("Paused", hold(true))}
-		switch {
-		case it.Paused && m.held:
-			first = row{title: "Resume", detail: "The whole queue is paused too", act: act("Resumed", hold(false))}
-		case it.Paused:
-			first = row{title: "Resume", detail: it.Title, act: act("Resumed", hold(false))}
-		case it.State == queue.Failed:
-			first = row{title: "Try again now", detail: it.Title, act: act("Trying again:", m.q.Retry)}
-		}
-		out = []row{first}
-		if it.State == queue.Waiting && !it.Paused && it.Error != "" {
-			out = append(out, row{title: "Try again now", detail: it.Title, act: act("Trying again:", m.q.Retry)})
-		}
-		return append(out, []row{
-			{title: "Remove", detail: "Files already downloaded stay", act: act("Removed", m.q.Remove)},
-			{title: "Back", act: func() tea.Cmd { return m.open(queued) }},
-		}...)
 	case settings:
 		return m.settingRows()
 	case health:
@@ -626,6 +563,68 @@ func (m *model) rows() []row {
 		}
 	}
 	return out
+}
+
+func (m *model) menu() []row {
+	if len(m.cfg.Missing()) > 0 {
+		return []row{
+			{title: "Set up Iris", detail: "A Nomdex key and a Stremio add-on", act: m.setUp},
+			{title: "All settings", act: func() tea.Cmd { return m.open(settings) }},
+		}
+	}
+	bg := "Off, downloads only run while Iris is open"
+	if m.installed {
+		bg = "On, downloads run on their own"
+	}
+	out := []row{
+		{title: "Queue", detail: m.counts(), act: func() tea.Cmd { return m.open(queued) }},
+		{title: "Fill missing episodes", detail: "For every show you have", act: m.fillGaps},
+		{title: "Check for damaged files", detail: m.cfg.DownloadDir, act: func() tea.Cmd { return m.check("") }},
+		{title: "Background worker", detail: bg, act: m.toggleWorker},
+		{title: "Settings", detail: about, act: func() tea.Cmd { return m.open(settings) }},
+	}
+	if m.newer != "" {
+		out = append(out, row{title: "Update Iris", detail: m.newer + " is out, you have " + m.version, act: m.update})
+	}
+	return out
+}
+
+// Downloads to choose from under the menu
+func (m *model) running() (out []row) {
+	if !m.up {
+		return nil
+	}
+	for _, a := range m.state.Active {
+		out = append(out, row{
+			title: a.Label, detail: m.doing(a), key: strconv.Itoa(a.Item) + " " + a.Label, bad: a.Status == job.Waiting,
+			act: func() tea.Cmd { return m.options(a.Item, a.Label) },
+		})
+	}
+	return out
+}
+
+// Chosen row, empty if there isn't one
+func (m *model) chosen() string {
+	if rows := m.rows(); m.cur < len(rows) {
+		return or(rows[m.cur].key, rows[m.cur].title)
+	}
+	return ""
+}
+
+// Choose a row again after others came or went
+func (m *model) land(key string) {
+	if key != "" && m.chosen() != key {
+		if i := slices.IndexFunc(m.rows(), func(r row) bool { return or(r.key, r.title) == key }); i >= 0 {
+			m.cur = i
+		}
+	}
+	m.cur = max(0, min(m.cur, len(m.rows())-1))
+}
+
+func (m *model) keep(change func()) {
+	key := m.chosen()
+	change()
+	m.land(key)
 }
 
 func (m *model) pauseAll(on bool) tea.Cmd {

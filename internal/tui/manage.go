@@ -21,7 +21,9 @@ import (
 type page struct {
 	title string
 	rows  func() []row
-	from  int // Where the cursor was before
+	// Where the cursor was before
+	from int
+	key  string
 }
 
 type (
@@ -38,7 +40,7 @@ type (
 )
 
 func (m *model) push(title string, rows func() []row) tea.Cmd {
-	m.pages = append(m.pages, page{title, rows, m.cur})
+	m.pages = append(m.pages, page{title, rows, m.cur, m.chosen()})
 	m.cur = 0
 	m.reset()
 	return nil
@@ -48,8 +50,11 @@ func (m *model) back() tea.Cmd { return m.backTo(len(m.pages) - 1) }
 
 func (m *model) backTo(n int) tea.Cmd {
 	if n >= 0 && n < len(m.pages) {
-		m.cur = m.pages[n].from
-		m.pages = m.pages[:n]
+		p := m.pages[n]
+		m.cur, m.pages = p.from, m.pages[:n]
+		m.reset()
+		m.land(p.key)
+		return nil
 	}
 	m.reset()
 	return nil

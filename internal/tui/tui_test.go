@@ -224,23 +224,48 @@ func TestFitsAnyWindow(t *testing.T) {
 		Cast: []nomdex.Person{{Name: strings.Repeat("cast ", 50)}}}, set: map[string]string{}, img: &poster.Picture{RGBA: image.NewRGBA(image.Rect(0, 0, 342, 513))}}
 	m.up = true
 	m.state = worker.State{Active: []worker.Active{
-		{Label: strings.Repeat("Some Show S01E01 ", 9), Status: job.Fetching, Done: 5, Total: 10, Quality: "1080p"},
-		{Label: "b", Status: job.Waiting}, {Label: "c", Status: job.Starting},
+		{Item: 1, Label: strings.Repeat("Some Show S01E01 ", 9), Status: job.Fetching, Done: 5, Total: 10, Quality: "1080p", File: strings.Repeat("/folder", 60), To: strings.Repeat("/to", 90)},
+		{Item: 1, Label: "b", Status: job.Waiting}, {Label: "c", Status: job.Starting},
 	}}
+	long := m.state.Active[0].Label
 	for _, size := range [][2]int{{289, 80}, {120, 40}, {80, 24}, {60, 22}, {50, 15}, {30, 9}, {10, 3}} {
 		m.w, m.h = size[0], size[1]
-		for s := home; s <= details; s++ {
-			m.at, m.cur, m.sheet = s, 20, big
-			run(m, m.arrange())
+		check := func(name any) {
 			out := m.render()
 			if n := strings.Count(out, "\n") + 1; n > m.h {
-				t.Errorf("%v screen %d is %d lines", size, s, n)
+				t.Errorf("%v screen %v is %d lines", size, name, n)
 			}
 			for _, l := range strings.Split(out, "\n") {
 				if lipgloss.Width(l) > max(m.w, 26) {
-					t.Errorf("%v screen %d has a line %d wide", size, s, lipgloss.Width(l))
+					t.Errorf("%v screen %v has a line %d wide", size, name, lipgloss.Width(l))
 				}
 			}
+		}
+		for s := home; s <= details; s++ {
+			m.at, m.cur, m.sheet = s, 20, big
+			run(m, m.arrange())
+			check(s)
+		}
+		m.open(home)
+		for i := range m.rows() {
+			m.cur = i
+			check("home")
+		}
+		for _, label := range []string{"", long} {
+			for name, rows := range map[string]func() []row{
+				"options": func() []row { return m.optionRows(1, label) },
+				"details": func() []row { return m.detailRows(1, label) },
+			} {
+				m.push(strings.Repeat("title ", 60), rows)
+				for i := range rows() {
+					m.cur = i
+					check(name)
+				}
+				m.back()
+			}
+			m.askCancel("Cancel", 1, label)
+			check("cancel")
+			m.back()
 		}
 	}
 }

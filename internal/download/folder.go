@@ -68,6 +68,18 @@ func Delete(file string) error {
 	return nil
 }
 
+// Have is how much of an unfinished file has downloaded, 0 if it's gone
+func Have(file string) int64 {
+	st, err := os.Stat(file)
+	if err != nil {
+		return 0
+	}
+	if m, ok := read(strings.TrimSuffix(file, filepath.Ext(file))); ok && m.Torrent != "" {
+		return m.Have
+	}
+	return st.Size()
+}
+
 func resumable(base, want string) (int64, meta) {
 	m, ok := read(base)
 	if !ok || m.Size <= 0 || m.For != want || m.Torrent != "" {

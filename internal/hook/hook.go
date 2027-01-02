@@ -9,6 +9,7 @@ import (
 	"io"
 	"os"
 	"os/exec"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -203,7 +204,7 @@ func tail(f *os.File) string {
 	return strings.ToValidUTF8(string(b), "")
 }
 
-// Pass on the environment without keys, proxies or details from another hook
+// Add the details, without any from another hook
 func environ(c config.Config, d Details) []string {
 	var out []string
 	own := map[string]bool{}
@@ -211,14 +212,18 @@ func environ(c config.Config, d Details) []string {
 		own[v[0]] = true
 		out = append(out, v[0]+"="+strings.ReplaceAll(v[1], "\x00", ""))
 	}
-	for _, kv := range os.Environ() {
+	return append(out, slices.DeleteFunc(Clean(c), func(kv string) bool {
+		k, _, _ := strings.Cut(kv, "=")
+		return own[strings.ToUpper(k)]
+	})...)
+}
+
+// Clean is the environment without keys or proxies, for starting other programs
+func Clean(c config.Config) []string {
+	return slices.DeleteFunc(os.Environ(), func(kv string) bool {
 		k, v, _ := strings.Cut(kv, "=")
-		if name := strings.ToUpper(k); own[name] || strings.HasSuffix(name, "_PROXY") || hide(c, v) != v {
-			continue
-		}
-		out = append(out, kv)
-	}
-	return out
+		return strings.HasSuffix(strings.ToUpper(k), "_PROXY") || hide(c, v) != v
+	})
 }
 
 func secrets(c config.Config) (out []string) {

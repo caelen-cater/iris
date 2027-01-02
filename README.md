@@ -72,7 +72,7 @@ If something isn't working, run `iris doctor`.
 | `iris notices` | Shows message clips sent instead of a video |
 | `iris update` | Gets the latest version |
 
-You can do all of this in the full-screen version too. Picking something from the search shows its poster and details first, and you can change things like the quality or folder for just that download. Posters are real pictures in iTerm2, WezTerm, kitty and Ghostty, and coloured blocks everywhere else.
+You can do all of this in the full-screen version too. Go down to a download and press Enter to pause it, watch it early, find the file, cancel it or see its details. Picking something from the search shows its poster and details first, and you can change things like the quality or folder for just that download. Posters are real pictures in iTerm2, WezTerm, kitty and Ghostty, and coloured blocks everywhere else.
 
 Seasons and episodes can be `2`, `1-3`, `1,4`, or `~2` for everything except 2.
 

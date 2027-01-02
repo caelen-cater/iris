@@ -56,7 +56,12 @@ func (m *model) render() string {
 	if room < 3 {
 		live, room = nil, m.h-len(top)-len(bottom)
 	}
-	body := append(m.list(room), live...)
+	rows := m.rows()
+	// The ones with a progress bar can be chosen there instead
+	if live != nil && m.onHome() {
+		rows = m.menu()
+	}
+	body := append(m.list(rows, room), live...)
 	for len(top)+len(body)+len(bottom) < m.h {
 		body = append(body, "")
 	}
@@ -67,6 +72,9 @@ func (m *model) render() string {
 	}
 	return strings.Join(lines[:min(len(lines), m.h)], "\n")
 }
+
+// Start screen with nothing open over it
+func (m *model) onHome() bool { return m.at == home && len(m.pages) == 0 && !m.typing() }
 
 func (m *model) header() []string {
 	version := m.version
@@ -107,7 +115,7 @@ func (m *model) status() string {
 	return dim.Render("● Starting")
 }
 
-func (m *model) list(room int) []string {
+func (m *model) list(rows []row, room int) []string {
 	if m.onSheet() {
 		return m.page(room)
 	}
@@ -116,7 +124,6 @@ func (m *model) list(room int) []string {
 		out = append(out, "  "+dim.Render(t), "")
 		room -= 2
 	}
-	rows := m.rows()
 	if len(rows) == 0 {
 		return append(out, "    "+dim.Render(m.empty()))
 	}
@@ -165,8 +172,13 @@ func (m *model) downloads() []string {
 		return nil
 	}
 	out := []string{""}
-	for _, a := range m.state.Active {
-		out = append(out, "    "+m.progress(a))
+	first := len(m.menu())
+	for i, a := range m.state.Active {
+		mark, chosen := "    ", m.onHome() && m.ask == nil && m.cur == first+i
+		if chosen {
+			mark = "  " + strong.Render("❯") + " "
+		}
+		out = append(out, mark+m.progress(a, chosen))
 		if a.Info != "" {
 			out = append(out, "      "+dim.Render(a.Info))
 		}
@@ -180,23 +192,38 @@ func (m *model) downloads() []string {
 	return append(out, "")
 }
 
-func (m *model) progress(a worker.Active) string {
+func (m *model) progress(a worker.Active, chosen bool) string {
 	const width = 24
-	name := lipgloss.NewStyle().Width(min(40, m.w/3)).MaxHeight(1).Render(short(a.Label, min(40, m.w/3)))
+	name := short(a.Label, min(40, m.w/3))
+	if chosen {
+		name = strong.Render(name)
+	}
+	name = lipgloss.NewStyle().Width(min(40, m.w/3)).MaxHeight(1).Render(name)
+	text := m.doing(a)
 	switch a.Status {
 	case job.Starting:
-		return name + "  " + dim.Render("Looking for it")
+		return name + "  " + dim.Render(text)
 	case job.Waiting:
-		why := a.Note
-		if why == "" {
-			why = "connection lost"
-		}
-		return name + "  " + wrong.Render(short("Trying again, "+why, max(m.w-min(40, m.w/3)-6, 5)))
+		return name + "  " + wrong.Render(short(text, max(m.w-min(40, m.w/3)-6, 5)))
 	}
-	bar, text := dim.Render(strings.Repeat("─", width)), format.Size(a.Done)
+	bar := dim.Render(strings.Repeat("─", width))
 	if a.Total > 0 {
 		n := int(a.Done * width / a.Total)
 		bar = bright.Render(strings.Repeat("━", n)) + dim.Render(strings.Repeat("─", width-n))
+	}
+	return name + "  " + bar + "  " + dim.Render(text)
+}
+
+// How a download is going, in words
+func (m *model) doing(a worker.Active) string {
+	switch a.Status {
+	case job.Starting:
+		return "Looking for it"
+	case job.Waiting:
+		return "Trying again, " + or(a.Note, "connection lost")
+	}
+	text := format.Size(a.Done)
+	if a.Total > 0 {
 		text = fmt.Sprintf("%3d%% of %s", a.Done*100/a.Total, format.Size(a.Total))
 	}
 	if s := m.speeds[a.Label].rate; s > 0 {
@@ -210,7 +237,7 @@ func (m *model) progress(a worker.Active) string {
 	} else if a.Quality != "" {
 		text += "  " + a.Quality
 	}
-	return name + "  " + bar + "  " + dim.Render(text)
+	return text
 }
 
 func short(s string, n int) string {
@@ -247,7 +274,7 @@ func (m *model) footer() []string {
 	switch {
 	case m.ask != nil:
 		keys = [][2]string{{"Enter", "save"}, {"Esc", "cancel"}}
-	case m.at != home || m.in.Value() != "":
+	case m.at != home || len(m.pages) > 0 || m.in.Value() != "":
 		keys = [][2]string{{"↑↓", "choose"}, {"Enter", "select"}, {"Esc", "back"}, {"Ctrl+C", "leave"}}
 	}
 	if rows := m.rows(); m.ask == nil && m.in.Value() == "" && m.cur < len(rows) && rows[m.cur].turn != nil {
