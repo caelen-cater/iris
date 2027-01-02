@@ -1,6 +1,7 @@
 package job
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -8,7 +9,6 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
-	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -21,27 +21,30 @@ import (
 	"github.com/caelen-cater/iris/internal/lang"
 	"github.com/caelen-cater/iris/internal/library"
 	"github.com/caelen-cater/iris/internal/netx"
+	"github.com/caelen-cater/iris/internal/nomdex"
 	"github.com/caelen-cater/iris/internal/notice"
 	"github.com/caelen-cater/iris/internal/source"
 	"github.com/caelen-cater/iris/internal/throttle"
-	"github.com/caelen-cater/iris/internal/tmdb"
 	"github.com/caelen-cater/iris/internal/torrent"
 	"github.com/caelen-cater/iris/internal/video"
 )
 
 var (
-	ErrBusy    = errors.New("already being downloaded")
-	ErrPaused  = errors.New("paused")
-	ErrPending = errors.New("your debrid service is still getting this one")
-	ErrAccount = errors.New("your debrid service refused your account, check your key and subscription")
+	ErrBusy      = errors.New("already being downloaded")
+	ErrNoSeasons = errors.New("films don't have seasons or episodes")
+	ErrPaused    = errors.New("paused")
+	ErrPending   = errors.New("your debrid service is still getting this one")
+	ErrAccount   = errors.New("your debrid service refused your account, check your key and subscription")
 )
 
 // Debrid messages are smaller than this
 const clip = 30 << 20
 
 type Request struct {
-	Kind     tmdb.Kind
-	ID       int
+	// Nomdex ID or any other it knows
+	ID string
+	// Empty if it isn't known yet
+	Kind     nomdex.Kind
 	Seasons  string
 	Episodes string
 	Quality  string
@@ -50,7 +53,7 @@ type Request struct {
 	Settings map[string]string
 	// Episodes to finish before the rest, nil for the setting
 	Priority *int
-	// Name to use if TMDB can't be reached
+	// Name to use if it can't be looked up
 	Title string
 	// Look everything up but save nothing
 	DryRun bool
@@ -97,7 +100,7 @@ func broken(label string, err error) Event {
 
 type Runner struct {
 	Cfg    config.Config
-	TMDB   tmdb.Client
+	Nomdex nomdex.Client
 	Source source.Client
 	Get    download.Getter
 	Slots  *Slots
@@ -113,7 +116,11 @@ type Runner struct {
 
 func New(c config.Config, on func(Event)) (*Runner, error) {
 	if m := c.Missing(); len(m) > 0 {
-		return nil, fmt.Errorf("%s not set yet", strings.Join(m, ", "))
+		why := strings.Join(m, ", ") + " not set yet"
+		if m[0] == "search_key" {
+			why += ", get a key from nomdex.org/keys"
+		}
+		return nil, errors.New(why)
 	}
 	h, err := netx.Client(c.Proxy)
 	if err != nil {
@@ -129,11 +136,11 @@ func New(c config.Config, on func(Event)) (*Runner, error) {
 		}
 	}
 	var mu sync.Mutex
-	search := tmdb.New(c, h)
+	search := nomdex.New(c, h)
 	search.Patience = 2 * time.Minute
 	return &Runner{
 		Cfg:        c,
-		TMDB:       search,
+		Nomdex:     search,
 		Source:     source.Client{Services: c.Services, HTTP: h, Patience: 2 * time.Minute},
 		Get:        get,
 		Slots:      NewSlots(c.Parallel),
@@ -153,7 +160,7 @@ type target struct {
 	label string
 	base  string
 	out   string // Exact path instead of base
-	ep    *tmdb.Episode
+	ep    *nomdex.Episode
 	life  *life
 }
 
@@ -181,7 +188,7 @@ func OnlyOpen(err error) bool {
 }
 
 func (r *Runner) Run(ctx context.Context, q Request) error {
-	m := tmdb.Media{Kind: q.Kind, ID: q.ID, Title: q.Title}
+	m := nomdex.Media{Kind: q.Kind, ID: q.ID, Title: q.Title}
 	c := *r
 	var err error
 	if c.Cfg, err = r.Cfg.With(q.Profile); err == nil {
@@ -197,7 +204,20 @@ func (r *Runner) Run(ctx context.Context, q Request) error {
 	return err
 }
 
-func (r *Runner) run(ctx context.Context, q Request, media *tmdb.Media) error {
+// Fits checks it's the type that was asked for
+func (q Request) Fits(m nomdex.Media) error {
+	switch {
+	case q.Kind == nomdex.TV && m.Kind == nomdex.Movie:
+		return fmt.Errorf("%s is a film, not a show", m.Title)
+	case q.Kind == nomdex.Movie && m.Kind == nomdex.TV:
+		return fmt.Errorf("%s is a show, not a film", m.Title)
+	case m.Kind == nomdex.Movie && q.Seasons+q.Episodes != "":
+		return ErrNoSeasons
+	}
+	return nil
+}
+
+func (r *Runner) run(ctx context.Context, q Request, media *nomdex.Media) error {
 	quality := q.Quality
 	if quality == "" {
 		quality = r.Cfg.Quality
@@ -206,21 +226,23 @@ func (r *Runner) run(ctx context.Context, q Request, media *tmdb.Media) error {
 	if err != nil {
 		return err
 	}
-	if !q.DryRun {
-		unlock, err := lock(q.Kind, q.ID)
-		if err != nil {
-			return err
-		}
-		defer unlock()
-	}
-
-	m, err := r.TMDB.Get(ctx, q.Kind, q.ID)
+	m, err := r.Nomdex.Get(ctx, q.ID)
 	if err != nil {
 		return err
 	}
 	*media = m
+	if err := q.Fits(m); err != nil {
+		return err
+	}
 	if m.IMDB == "" {
-		return fmt.Errorf("%s has no IMDb ID for %s, so it can't be looked up", r.TMDB.Name(), m.Title)
+		return fmt.Errorf("%s has no IMDb ID for %s, so your services can't be asked for it", r.Nomdex.Name(), m.Title)
+	}
+	if !q.DryRun {
+		unlock, err := lock(m.ID)
+		if err != nil {
+			return err
+		}
+		defer unlock()
 	}
 	todo, err := r.targets(ctx, m, q)
 	if err != nil {
@@ -233,7 +255,11 @@ func (r *Runner) run(ctx context.Context, q Request, media *tmdb.Media) error {
 		}
 		defer s.close()
 		r.settle(s, m, todo)
-	} else {
+	}
+	if todo, err = r.aired(ctx, s, m, todo); err != nil {
+		return err
+	}
+	if q.Output != "" {
 		if len(todo) != 1 {
 			return errors.New("an output path only works for one film or episode")
 		}
@@ -281,7 +307,7 @@ func (r *Runner) run(ctx context.Context, q Request, media *tmdb.Media) error {
 		first = *q.Priority
 	}
 	next := 0
-	if m.Kind == tmdb.TV && first > 0 {
+	if m.Kind == nomdex.TV && first > 0 {
 		// Finish these one at a time before starting the rest
 		r.Slots.hold(1)
 		for got := 0; next < len(todo) && got < first && ctx.Err() == nil; next++ {
@@ -392,34 +418,34 @@ func (r *Runner) prefs(quality string) (p source.Prefs, err error) {
 	return p, err
 }
 
-func (r *Runner) targets(ctx context.Context, m tmdb.Media, q Request) ([]target, error) {
+func (r *Runner) targets(ctx context.Context, m nomdex.Media, q Request) ([]target, error) {
 	dir := r.Cfg.DownloadDir
-	if m.Kind == tmdb.Movie {
+	if m.Kind == nomdex.Movie {
 		return []target{{label: m.Name(), base: library.MoviePath(dir, m)}}, nil
 	}
-	seasons, err := Select("season", q.Seasons, m.Seasons)
+	all, err := r.Nomdex.Episodes(ctx, m.ID)
+	if err != nil {
+		return nil, err
+	}
+	if len(all) == 0 {
+		return nil, fmt.Errorf("%s has no episodes for %s yet", r.Nomdex.Name(), m.Title)
+	}
+	seasons, err := Select("season", q.Seasons, nomdex.Seasons(all))
 	if err != nil {
 		return nil, err
 	}
 	if q.Episodes != "" && len(seasons) > 1 {
 		return nil, errors.New("pick one season to choose episodes from")
 	}
-	today := time.Now().Format(time.DateOnly)
 	var out []target
 	for _, n := range seasons {
-		eps, err := r.TMDB.Season(ctx, m.ID, n)
-		if err != nil {
-			return nil, fmt.Errorf("season %d: %w", n, err)
-		}
-		byNum := map[int]tmdb.Episode{}
+		byNum := map[int]nomdex.Episode{}
 		var have []int
-		for _, e := range eps {
-			e.Season = n
-			byNum[e.Number] = e
-			have = append(have, e.Number)
-		}
-		if len(have) == 0 {
-			continue
+		for _, e := range all {
+			if e.Season == n {
+				byNum[e.Number] = e
+				have = append(have, e.Number)
+			}
 		}
 		nums, err := Select("episode", q.Episodes, have)
 		if err != nil {
@@ -427,9 +453,6 @@ func (r *Runner) targets(ctx context.Context, m tmdb.Media, q Request) ([]target
 		}
 		for _, k := range nums {
 			e := byNum[k]
-			if e.Aired > today {
-				continue
-			}
 			out = append(out, target{
 				label: fmt.Sprintf("%s S%02dE%02d %s", m.Title, n, k, e.Name),
 				base:  library.EpisodePath(dir, m, e),
@@ -437,10 +460,34 @@ func (r *Runner) targets(ctx context.Context, m tmdb.Media, q Request) ([]target
 			})
 		}
 	}
-	if len(out) == 0 {
+	return out, nil
+}
+
+// Leave out episodes that aren't out yet. Lists only have the year, so some need looking up
+func (r *Runner) aired(ctx context.Context, s store, m nomdex.Media, todo []target) ([]target, error) {
+	now := time.Now()
+	var check []int
+	for i, t := range todo {
+		if t.ep == nil || t.ep.Aired != "" || m.Ended || t.ep.Year > now.Year() || t.ep.Year > 0 && t.ep.Year < now.Year() {
+			continue
+		}
+		if s.look(m, t).done() == "" {
+			check = append(check, i)
+		}
+	}
+	errs := make([]error, len(todo))
+	r.pool(ctx, check, func(i int) { errs[i] = r.Nomdex.Fill(ctx, todo[i].ep) })
+	if err := cmp.Or(ctx.Err(), errors.Join(errs...)); err != nil {
+		return nil, err
+	}
+	today := now.Format(time.DateOnly)
+	todo = slices.DeleteFunc(todo, func(t target) bool {
+		return t.ep != nil && (t.ep.Aired > today || t.ep.Aired == "" && t.ep.Year > now.Year())
+	})
+	if len(todo) == 0 {
 		return nil, errors.New("nothing there has aired yet")
 	}
-	return out, nil
+	return todo, nil
 }
 
 // Files already saved here and on each mirror
@@ -464,8 +511,8 @@ func (r *Runner) open(ctx context.Context, label string) (s store, err error) {
 }
 
 // Keep new episodes with the ones that are already there
-func (r *Runner) settle(s store, m tmdb.Media, todo []target) {
-	if m.Kind != tmdb.TV {
+func (r *Runner) settle(s store, m nomdex.Media, todo []target) {
+	if m.Kind != nomdex.TV {
 		return
 	}
 	at, err := filepath.Rel(r.Cfg.DownloadDir, s.local.Folder(m))
@@ -483,14 +530,14 @@ func (r *Runner) settle(s store, m tmdb.Media, todo []target) {
 	}
 }
 
-func find(ix library.Index, m tmdb.Media, t target) (library.Entry, bool) {
+func find(ix library.Index, m nomdex.Media, t target) (library.Entry, bool) {
 	if t.ep == nil {
 		return ix.Movie(m)
 	}
 	return ix.Episode(m, t.ep.Season, t.ep.Number)
 }
 
-func (r *Runner) one(ctx context.Context, s store, m tmdb.Media, t target, want source.Prefs, first bool) (fetched bool, err error) {
+func (r *Runner) one(ctx context.Context, s store, m nomdex.Media, t target, want source.Prefs, first bool) (fetched bool, err error) {
 	have := s.look(m, t)
 	if where := have.done(); where != "" {
 		r.On(Event{Status: Skipped, Label: t.label, Note: where})
@@ -521,7 +568,7 @@ func (r *Runner) one(ctx context.Context, s store, m tmdb.Media, t target, want 
 }
 
 // Download to the folder for unfinished files, then move it into place
-func (r *Runner) fetch(ctx context.Context, m tmdb.Media, t target, want source.Prefs) (string, error) {
+func (r *Runner) fetch(ctx context.Context, m nomdex.Media, t target, want source.Prefs) (string, error) {
 	dir, err := r.Cfg.Unfinished()
 	if err == nil {
 		err = download.Folder(dir)
@@ -562,7 +609,7 @@ func (r *Runner) fetch(ctx context.Context, m tmdb.Media, t target, want source.
 func streamName(st source.Stream) string { return strings.TrimSpace(st.Text() + "\n" + st.InfoHash) }
 
 // Ask the services and try what they have until one works
-func (r *Runner) streams(ctx context.Context, m tmdb.Media, t target, want source.Prefs, last string, fn func(source.Stream, time.Duration) error) error {
+func (r *Runner) streams(ctx context.Context, m nomdex.Media, t target, want source.Prefs, last string, fn func(source.Stream, time.Duration) error) error {
 	var ss []source.Stream
 	var down []error
 	var err error
@@ -570,6 +617,12 @@ func (r *Runner) streams(ctx context.Context, m tmdb.Media, t target, want sourc
 	if t.ep == nil {
 		ss, down, err = r.Source.Movie(ctx, m.IMDB)
 	} else {
+		if t.ep.Minutes == 0 && t.ep.ID != "" {
+			// Carry on without the length
+			if err := r.Nomdex.Fill(ctx, t.ep); err != nil {
+				netx.Debugf("no length for %s: %v", t.label, err)
+			}
+		}
 		minutes = t.ep.Minutes
 		ss, down, err = r.Source.Episode(ctx, m.IMDB, t.ep.Season, t.ep.Number)
 	}
@@ -596,7 +649,7 @@ func (r *Runner) streams(ctx context.Context, m tmdb.Media, t target, want sourc
 }
 
 // Report what would be downloaded, in order
-func (r *Runner) plan(ctx context.Context, s store, m tmdb.Media, todo []target, want source.Prefs) error {
+func (r *Runner) plan(ctx context.Context, s store, m nomdex.Media, todo []target, want source.Prefs) error {
 	var mu sync.Mutex
 	events := make([][]Event, len(todo))
 	errs := make([]error, len(todo))
@@ -636,7 +689,7 @@ func (r *Runner) plan(ctx context.Context, s store, m tmdb.Media, todo []target,
 	return nil
 }
 
-func (r *Runner) look(ctx context.Context, s store, m tmdb.Media, t target, want source.Prefs) (Event, error) {
+func (r *Runner) look(ctx context.Context, s store, m nomdex.Media, t target, want source.Prefs) (Event, error) {
 	have := s.look(m, t)
 	if where := have.done(); where != "" {
 		return Event{Status: Skipped, Label: t.label, Note: where}, nil
@@ -757,7 +810,7 @@ func (r *Runner) stream(ctx context.Context, st source.Stream, t target, base, r
 }
 
 // Stop the worker and a manual download sharing files
-func lock(k tmdb.Kind, id int) (func(), error) {
+func lock(id string) (func(), error) {
 	d, err := config.StateDir()
 	if err != nil {
 		return nil, err
@@ -766,7 +819,7 @@ func lock(k tmdb.Kind, id int) (func(), error) {
 	if err := os.MkdirAll(d, 0o700); err != nil {
 		return nil, err
 	}
-	l := flock.New(filepath.Join(d, fmt.Sprintf("%s-%d", k, id)))
+	l := flock.New(filepath.Join(d, id))
 	ok, err := l.TryLock()
 	if err != nil {
 		return nil, err
@@ -777,23 +830,27 @@ func lock(k tmdb.Kind, id int) (func(), error) {
 	return func() { l.Unlock() }, nil
 }
 
-func (r *Runner) Shows(ctx context.Context) ([]int, error) {
+// Shows gives the ID of every show here or on a mirror
+func (r *Runner) Shows(ctx context.Context) ([]string, error) {
 	s, err := r.open(ctx, "")
 	if err != nil {
 		return nil, err
 	}
 	defer s.close()
-	var ids []int
+	var ids []string
 	all := s.local
 	for _, x := range s.mirrors {
 		all = append(all, x.has...)
 	}
 	for _, e := range all {
-		if id, err := strconv.Atoi(e.ID); err == nil && !e.Movie && !slices.Contains(ids, id) {
+		if id := e.Ask(); !e.Movie && !slices.Contains(ids, id) {
 			ids = append(ids, id)
 		}
 	}
-	return ids, nil
+	if len(ids) == 0 {
+		return nil, nil
+	}
+	return r.Nomdex.Resolve(ctx, ids)
 }
 
 type Damaged struct {
@@ -823,30 +880,22 @@ func Check(dir, title string) ([]Damaged, error) {
 
 // Replace a damaged file once the new one is complete
 func (r *Runner) Repair(ctx context.Context, d Damaged) error {
-	kind := tmdb.TV
-	if d.Movie {
-		kind = tmdb.Movie
-	}
-	id, err := strconv.Atoi(d.ID)
-	if err != nil {
-		return errors.New("named with an IMDb ID by v1, rename it with the TMDB ID first")
-	}
 	want, err := r.prefs(r.Cfg.Quality)
 	if err != nil {
 		return err
 	}
-	unlock, err := lock(kind, id)
+	m, err := r.Nomdex.Get(ctx, d.Ask())
+	if err != nil {
+		return err
+	}
+	unlock, err := lock(m.ID)
 	if err != nil {
 		return err
 	}
 	defer unlock()
-	m, err := r.TMDB.Get(ctx, kind, id)
-	if err != nil {
-		return err
-	}
 	t := target{label: filepath.Base(d.Path), base: strings.TrimSuffix(d.Path, filepath.Ext(d.Path))}
 	if !d.Movie {
-		t.ep = &tmdb.Episode{Season: d.Season, Number: d.Episode}
+		t.ep = &nomdex.Episode{Season: d.Season, Number: d.Episode}
 	}
 	t.life = r.follow(m, t.ep)
 	p, err := r.fetch(ctx, m, t, want)

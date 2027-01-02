@@ -5,7 +5,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/caelen-cater/iris/internal/tmdb"
+	"github.com/caelen-cater/iris/internal/nomdex"
 )
 
 func TestLaterDoesNotCountATry(t *testing.T) {
@@ -14,7 +14,7 @@ func TestLaterDoesNotCountATry(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := q.Add(Item{Kind: tmdb.Movie, TMDB: 1}); err != nil {
+	if _, err := q.Add(Item{Kind: nomdex.Movie, Media: "fake0001"}); err != nil {
 		t.Fatal(err)
 	}
 	w, _, err := q.Work()

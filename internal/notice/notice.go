@@ -79,7 +79,7 @@ func Identify(path, from, label string, runtime time.Duration) (Note, bool, erro
 		n.Kind = k
 		return n, true, nil
 	}
-	// Real short films have a matching runtime on TMDB
+	// Real short films have a matching runtime on Nomdex
 	if length == 0 || length > longest || (runtime > 0 && length >= runtime/2) {
 		return n, false, nil
 	}

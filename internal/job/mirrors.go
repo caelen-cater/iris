@@ -10,8 +10,8 @@ import (
 
 	"github.com/caelen-cater/iris/internal/config"
 	"github.com/caelen-cater/iris/internal/library"
+	"github.com/caelen-cater/iris/internal/nomdex"
 	"github.com/caelen-cater/iris/internal/remote"
-	"github.com/caelen-cater/iris/internal/tmdb"
 )
 
 // One mirror during a run, with the files it had at the start
@@ -106,7 +106,7 @@ type spread struct {
 	left  []*mirror
 }
 
-func (s store) look(m tmdb.Media, t target) (p spread) {
+func (s store) look(m nomdex.Media, t target) (p spread) {
 	p.local, p.here = find(s.local, m, t)
 	for _, x := range s.mirrors {
 		if _, ok := find(x.has, m, t); ok {

@@ -12,8 +12,8 @@ import (
 
 	"github.com/caelen-cater/iris/internal/config"
 	"github.com/caelen-cater/iris/internal/netx"
+	"github.com/caelen-cater/iris/internal/nomdex"
 	"github.com/caelen-cater/iris/internal/remote/fakes3"
-	"github.com/caelen-cater/iris/internal/tmdb"
 )
 
 func file(t *testing.T, size int) (string, []byte) {
@@ -50,7 +50,7 @@ func TestS3(t *testing.T) {
 	}
 	s.Files["other/Show A - S01E03 - Three [1].mkv"] = []byte("x")
 	ix, err := b.Scan(t.Context())
-	if _, ok := ix.Episode(tmdb.Media{Kind: tmdb.TV, ID: 1}, 1, 2); err != nil || !ok || len(ix) != 2 || ix[0].Path != one {
+	if _, ok := ix.Episode(nomdex.Media{Kind: nomdex.TV, TMDB: 1}, 1, 2); err != nil || !ok || len(ix) != 2 || ix[0].Path != one {
 		t.Errorf("scan: %v %v", ix, err)
 	}
 	if err := b.Test(t.Context()); err != nil || len(s.Files) != 3 || len(s.Uploads) != 0 {

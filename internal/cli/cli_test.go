@@ -21,6 +21,7 @@ import (
 	"github.com/caelen-cater/iris/internal/doctor"
 	"github.com/caelen-cater/iris/internal/job"
 	"github.com/caelen-cater/iris/internal/netx/fakeproxy"
+	"github.com/caelen-cater/iris/internal/nomdex/fakenomdex"
 	"github.com/caelen-cater/iris/internal/queue"
 	"github.com/caelen-cater/iris/internal/remote/fakes3"
 	"github.com/caelen-cater/iris/internal/update"
@@ -40,21 +41,12 @@ func newEnv(t *testing.T) env {
 	t.Setenv("IRIS_CONFIG", filepath.Join(t.TempDir(), "config.toml"))
 	video := binary.BigEndian.AppendUint32([]byte("\x00\x00\x00\x10ftypisom\x00\x00\x00\x00\x00\x00\x00\x08moov"), 1008)
 	video = append(append(video, "mdat"...), make([]byte, 1000)...)
+	nomdex := fakenomdex.Handler(fakenomdex.Film(1, "Film 1", "1960-01-01"), fakenomdex.Film(2, "Film 2", "1960-01-01"))
 	var s *httptest.Server
 	s = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch p := r.URL.Path; p {
-		case "/3/movie/1", "/3/movie/2":
-			id := p[len(p)-1:]
-			w.Write([]byte(`{"title":"Film ` + id + `","release_date":"1960-01-01","external_ids":{"imdb_id":"tt` + id + `"}}`))
-		case "/3/search/multi":
-			w.Write([]byte(`{"results":[{"id":1,"media_type":"movie","title":"Film 1","release_date":"1960-01-01"},{"id":5,"media_type":"person"}]}`))
 		case "/realdebrid=SECRETKEY/stream/movie/tt1.json":
 			w.Write([]byte(`{"streams":[{"name":"720p","url":"` + s.URL + `/file"}]}`))
-		case "/3/configuration":
-			if r.URL.Query().Get("api_key") != "tok" {
-				w.WriteHeader(401)
-			}
-			w.Write([]byte(`{}`))
 		case "/repos/caelen-cater/iris/releases/latest":
 			fmt.Fprintf(w, `{"tag_name":"v2.1.0","assets":[{"name":"iris-%s-%s","size":%d,"browser_download_url":"%[4]s/new"},{"name":"checksums.txt","browser_download_url":"%[4]s/sums"}]}`, runtime.GOOS, runtime.GOARCH, len(program), s.URL)
 		case "/sums":
@@ -65,6 +57,10 @@ func newEnv(t *testing.T) env {
 			w.Header().Set("Content-Type", "video/mp4")
 			w.Write(video)
 		default:
+			if strings.HasPrefix(p, "/v1") {
+				nomdex(w, r)
+				return
+			}
 			w.WriteHeader(404)
 		}
 	}))
@@ -84,14 +80,14 @@ func (e env) typed(in string, args ...string) (int, string, string) {
 	}, newDoctor: func(c config.Config) (*doctor.Doctor, error) {
 		d, err := doctor.New(c)
 		if err == nil {
-			d.TMDB = e.url + "/3"
+			d.Search = e.url + "/v1"
 		}
 		return d, err
 	}, newRunner: func(c config.Config, on func(job.Event)) (*job.Runner, error) {
 		r, err := job.New(c, on)
 		if err == nil {
-			if c.OnTMDB() {
-				r.TMDB.Base = e.url + "/3"
+			if c.OnNomdex() {
+				r.Nomdex.Base = e.url + "/v1"
 			}
 		}
 		return r, err
@@ -101,7 +97,7 @@ func (e env) typed(in string, args ...string) (int, string, string) {
 }
 
 func (e env) configure() {
-	for k, v := range map[string]string{"search_key": "tok", "services": e.url + "/realdebrid=SECRETKEY/manifest.json", "download_dir": e.dir} {
+	for k, v := range map[string]string{"search_key": fakenomdex.Key, "services": e.url + "/realdebrid=SECRETKEY/manifest.json", "download_dir": e.dir} {
 		if code, _, err := e.run("config", "set", k, v); code != 0 {
 			e.t.Fatalf("%s: %s", k, err)
 		}
@@ -119,7 +115,8 @@ func TestExitCodes(t *testing.T) {
 		args string
 	}{
 		{0, "get movie 1"}, {0, "get movie 1"}, {1, "get movie 2"}, {1, "get movie 9"},
-		{2, "get movie x"}, {2, "get book 1"}, {2, "get movie 1 -s 1"}, {2, "get tv 1 -e 1"},
+		{2, "get movie x"}, {2, "get x"}, {2, "get 1"}, {2, "get tv"}, {2, "add 1"}, {2, "get fake0001 -s 1"}, {0, "get FAKE0001"}, {0, "get tt1"},
+		{0, "get tmdb:movie:1"}, {1, "get tv fake0001"}, {1, "add tv fake0001"}, {1, "get fake0009"}, {2, "get book 1"}, {2, "get movie 1 -s 1"}, {2, "get tv 1 -e 1"},
 		{2, "get movie 1 -q great"}, {2, "get movie"}, {2, "nonsense"}, {2, "get movie 1 --token x"},
 		{2, "config set nope x"}, {2, "config set parallel 0"}, {1, "queue remove 7"}, {0, "search film"},
 	} {
@@ -194,7 +191,7 @@ func TestDryRun(t *testing.T) {
 	e.configure()
 	e.run("config", "set", "download_dir", filepath.Join(e.dir, "new"))
 	code, out, errOut := e.run("get", "movie", "1", "--dry-run")
-	want := filepath.Join(e.dir, "new", "Movies", "Film 1 (1960) [1]", "Film 1 (1960) [1].mp4")
+	want := filepath.Join(e.dir, "new", "Movies", "Film 1 (1960) [fake0001]", "Film 1 (1960) [fake0001].mp4")
 	if code != 0 || !strings.Contains(out, "size=1.0KiB") || !strings.Contains(out, want) || !strings.Contains(out, "planned=1") {
 		t.Errorf("%d\n%s%s", code, out, errOut)
 	}
@@ -250,14 +247,14 @@ func TestSetup(t *testing.T) {
 	e := newEnv(t)
 	t.Setenv("HOME", t.TempDir())
 	t.Setenv("XDG_CONFIG_HOME", "")
-	// Get the token wrong once and give a bad URL
-	in := strings.Join([]string{"wrong", "n", "tok", "nonsense", e.url, e.dir, "klingon", "en, ja", "", "y"}, "\n") + "\n"
+	// Get the key wrong twice and give a bad URL
+	in := strings.Join([]string{"wrong", "ndx_wrong", "n", fakenomdex.Key, "nonsense", e.url, e.dir, "klingon", "en, ja", "", "y"}, "\n") + "\n"
 	code, out, errOut := e.typed(in, "setup")
 	c, err := config.Load()
-	if code != 0 || err != nil || c.SearchKey != "tok" || len(c.Services) != 1 || c.Services[0].URL != e.url || c.DownloadDir != e.dir || c.Audio != "en, ja" {
+	if code != 0 || err != nil || c.SearchKey != fakenomdex.Key || len(c.Services) != 1 || c.Services[0].URL != e.url || c.DownloadDir != e.dir || c.Audio != "en, ja" {
 		t.Errorf("%d %+v %v\n%s%s", code, c, err, out, errOut)
 	}
-	if !strings.Contains(out, "TMDB rejected") {
+	if !strings.Contains(out, "Nomdex rejected") || !strings.Contains(out, "they start with ndx_") {
 		t.Error(out)
 	}
 	// Enter keeps everything
@@ -303,11 +300,11 @@ func TestDoctor(t *testing.T) {
 	}
 	e.configure()
 	code, out, _ := e.run("doctor")
-	if code != 0 || !strings.Contains(out, "Token works") || strings.Contains(out, "SECRETKEY") {
+	if code != 0 || !strings.Contains(out, "Nomdex works") || strings.Contains(out, "SECRETKEY") {
 		t.Errorf("%d\n%s", code, out)
 	}
-	e.run("config", "set", "search_key", "bad")
-	if code, out, _ := e.run("doctor"); code != 1 || !strings.Contains(out, "TMDB rejected search_key") {
+	e.run("config", "set", "search_key", "ndx_bad")
+	if code, out, _ := e.run("doctor"); code != 1 || !strings.Contains(out, "Nomdex rejected search_key") {
 		t.Errorf("%d\n%s", code, out)
 	}
 	_, out, _ = e.run("doctor", "--json")
@@ -655,13 +652,16 @@ func TestSearchServer(t *testing.T) {
 	e := newEnv(t)
 	t.Setenv("HOME", t.TempDir())
 	t.Setenv("XDG_CONFIG_HOME", "")
-	e.run("config", "set", "search_key", "tok")
-	if _, out, _ := e.run("config", "set", "search_url", e.url+"/3"); !strings.Contains(out, "Removed search_key") {
+	e.run("config", "set", "search_key", fakenomdex.Key)
+	if _, out, _ := e.run("config", "set", "search_url", e.url+"/v1"); !strings.Contains(out, "Removed search_key") {
 		t.Error(out)
 	}
-	// No TMDB token asked for
+	if code, out, _ := e.run("doctor"); code != 1 || !strings.Contains(out, "127.0.0.1 needs a key") {
+		t.Errorf("%d\n%s", code, out)
+	}
+	e.run("config", "set", "search_key", fakenomdex.Key)
 	in := strings.Join([]string{e.url, e.dir, "", "", "n"}, "\n") + "\n"
-	if code, out, errOut := e.typed(in, "setup"); code != 0 || !strings.Contains(out, "127.0.0.1 works") || strings.Contains(out, "TMDB read token") {
+	if code, out, errOut := e.typed(in, "setup"); code != 0 || !strings.Contains(out, "127.0.0.1 works") || strings.Contains(out, "Nomdex key") {
 		t.Errorf("%d\n%s%s", code, out, errOut)
 	}
 	if code, out, _ := e.run("search", "film"); code != 0 || !strings.Contains(out, "Film 1") {

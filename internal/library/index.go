@@ -9,13 +9,14 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/caelen-cater/iris/internal/tmdb"
+	"github.com/caelen-cater/iris/internal/nomdex"
 )
 
 // Match the last bracket, titles can have their own
-// Allow IMDb IDs from v1
 var (
-	idPattern = regexp.MustCompile(`\[(\d+|tt\d+)\]$`)
+	idPattern = regexp.MustCompile(`\[([0-9a-z]+)\]$`)
+	// Older files have TMDB IDs, or IMDb ones from v1
+	oldID     = regexp.MustCompile(`^(tt)?\d+$`)
 	epPattern = regexp.MustCompile(` - S(\d+)E(\d+) - `)
 )
 
@@ -27,6 +28,15 @@ type Entry struct {
 	Episode int
 }
 
+// Ask gives the ID to look this up with
+func (e Entry) Ask() string {
+	k := nomdex.TV
+	if e.Movie {
+		k = nomdex.Movie
+	}
+	return nomdex.Ask(k, e.ID)
+}
+
 func ParseName(path string) (e Entry, ok bool) {
 	ext := strings.ToLower(filepath.Ext(path))
 	switch ext {
@@ -36,7 +46,7 @@ func ParseName(path string) (e Entry, ok bool) {
 	}
 	name := strings.TrimSuffix(filepath.Base(path), filepath.Ext(path))
 	id := idPattern.FindStringSubmatch(name)
-	if id == nil {
+	if id == nil || !oldID.MatchString(id[1]) && !nomdex.IsID(id[1]) {
 		return e, false
 	}
 	e = Entry{Path: path, ID: id[1], Movie: true}
@@ -67,12 +77,11 @@ func Scan(dir string) (Index, error) {
 	return ix, err
 }
 
-func (ix Index) match(m tmdb.Media, e Entry) bool {
-	return e.Movie == (m.Kind == tmdb.Movie) &&
-		(e.ID == strconv.Itoa(m.ID) || (m.IMDB != "" && e.ID == m.IMDB))
+func (ix Index) match(m nomdex.Media, e Entry) bool {
+	return e.Movie == (m.Kind == nomdex.Movie) && m.Is(e.ID)
 }
 
-func (ix Index) Movie(m tmdb.Media) (Entry, bool) {
+func (ix Index) Movie(m nomdex.Media) (Entry, bool) {
 	for _, e := range ix {
 		if ix.match(m, e) {
 			return e, true
@@ -81,7 +90,7 @@ func (ix Index) Movie(m tmdb.Media) (Entry, bool) {
 	return Entry{}, false
 }
 
-func (ix Index) Episode(m tmdb.Media, season, ep int) (Entry, bool) {
+func (ix Index) Episode(m nomdex.Media, season, ep int) (Entry, bool) {
 	for _, e := range ix {
 		if ix.match(m, e) && e.Season == season && e.Episode == ep {
 			return e, true
@@ -91,7 +100,7 @@ func (ix Index) Episode(m tmdb.Media, season, ep int) (Entry, bool) {
 }
 
 // Folder is where a show already is, empty if it isn't there or has no folder of its own
-func (ix Index) Folder(m tmdb.Media) string {
+func (ix Index) Folder(m nomdex.Media) string {
 	for _, e := range ix {
 		season := path.Dir(filepath.ToSlash(e.Path))
 		if show := path.Dir(season); ix.match(m, e) && path.Base(season) == fmt.Sprintf("Season %d", e.Season) && show != "." {

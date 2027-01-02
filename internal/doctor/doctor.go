@@ -16,12 +16,12 @@ import (
 	"github.com/caelen-cater/iris/internal/config"
 	"github.com/caelen-cater/iris/internal/format"
 	"github.com/caelen-cater/iris/internal/netx"
+	"github.com/caelen-cater/iris/internal/nomdex"
 	"github.com/caelen-cater/iris/internal/notice"
 	"github.com/caelen-cater/iris/internal/queue"
 	"github.com/caelen-cater/iris/internal/remote"
 	"github.com/caelen-cater/iris/internal/service"
 	"github.com/caelen-cater/iris/internal/source"
-	"github.com/caelen-cater/iris/internal/tmdb"
 	"github.com/caelen-cater/iris/internal/worker"
 )
 
@@ -41,9 +41,10 @@ type Result struct {
 }
 
 type Doctor struct {
-	Cfg  config.Config
-	TMDB string
-	HTTP *http.Client
+	Cfg config.Config
+	// Where searches go
+	Search string
+	HTTP   *http.Client
 }
 
 func New(c config.Config) (*Doctor, error) {
@@ -52,7 +53,7 @@ func New(c config.Config) (*Doctor, error) {
 		return nil, err
 	}
 	h.Timeout = 20 * time.Second
-	return &Doctor{Cfg: c, TMDB: tmdb.New(c, h).Base, HTTP: h}, nil
+	return &Doctor{Cfg: c, Search: nomdex.New(c, h).Base, HTTP: h}, nil
 }
 
 // Run every check that applies
@@ -133,20 +134,30 @@ func (d *Doctor) Proxy(ctx context.Context) Result {
 }
 
 func (d *Doctor) Token(ctx context.Context) Result {
-	r := Result{Check: "tmdb", State: OK, Detail: "Token works"}
-	fix, c := "iris config set search_key", tmdb.New(d.Cfg, d.HTTP)
-	c.Base = d.TMDB
-	if c.Other != "" {
-		r.Check, r.Detail, fix = "search", c.Other+" works", "iris config set search_url, or search_key"
-	} else if c.Token == "" {
-		return r.fail("No token set", fix)
+	c := nomdex.New(d.Cfg, d.HTTP)
+	c.Base = d.Search
+	r := Result{Check: "search", State: OK, Detail: c.Name() + " works"}
+	const server, key = "iris config set search_url", "iris config set search_key"
+	if c.Key == "" && c.Other == "" {
+		return r.fail("No key set, get one from nomdex.org/keys", key)
 	}
-	err := c.Ping(ctx)
-	if netx.Offline(err) {
+	s, err := c.Server(ctx)
+	if err == nil && c.Key == "" && s.Key == "required" {
+		return r.fail(c.Name()+" needs a key", key)
+	}
+	fix := server
+	if err == nil {
+		fix, err = key, c.Ping(ctx)
+	}
+	switch {
+	case netx.Offline(err):
 		return r.fail(err.Error(), d.connection())
-	}
-	if err != nil {
+	case err != nil:
 		return r.fail(err.Error(), fix)
+	case !slices.Contains(s.Levels, "search"):
+		return r.fail(c.Name()+" can't search, only look up IDs", server)
+	case !slices.Contains(s.Types, string(nomdex.Movie)) && !slices.Contains(s.Types, string(nomdex.TV)):
+		return r.warn(c.Name()+" has no films or shows", server)
 	}
 	return r
 }

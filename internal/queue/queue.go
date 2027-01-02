@@ -14,7 +14,7 @@ import (
 
 	"github.com/caelen-cater/iris/internal/config"
 	"github.com/caelen-cater/iris/internal/hook"
-	"github.com/caelen-cater/iris/internal/tmdb"
+	"github.com/caelen-cater/iris/internal/nomdex"
 )
 
 type State string
@@ -33,14 +33,16 @@ var (
 )
 
 type Item struct {
-	ID       int       `json:"id"`
-	Kind     tmdb.Kind `json:"kind"`
-	TMDB     int       `json:"tmdb"`
-	Title    string    `json:"title"`
-	Seasons  string    `json:"seasons,omitempty"`
-	Episodes string    `json:"episodes,omitempty"`
-	Quality  string    `json:"quality,omitempty"`
-	Profile  string    `json:"profile,omitempty"`
+	ID    int         `json:"id"`
+	Kind  nomdex.Kind `json:"kind"`
+	Media string      `json:"media"`
+	// Older queues only have this one
+	TMDB     int    `json:"tmdb,omitempty"`
+	Title    string `json:"title"`
+	Seasons  string `json:"seasons,omitempty"`
+	Episodes string `json:"episodes,omitempty"`
+	Quality  string `json:"quality,omitempty"`
+	Profile  string `json:"profile,omitempty"`
 	// Settings only for this one
 	Settings map[string]string `json:"settings,omitempty"`
 	Priority *int              `json:"priority,omitempty"`
@@ -57,11 +59,11 @@ type Item struct {
 }
 
 func (i Item) same(o Item) bool {
-	return i.Kind == o.Kind && i.TMDB == o.TMDB && i.Seasons == o.Seasons && i.Episodes == o.Episodes && i.Profile == o.Profile
+	return i.Kind == o.Kind && i.Media == o.Media && i.Seasons == o.Seasons && i.Episodes == o.Episodes && i.Profile == o.Profile
 }
 
 // Hook gives the details for when this was added
-func (i Item) Hook(m tmdb.Media) hook.Details {
+func (i Item) Hook(m nomdex.Media) hook.Details {
 	d := hook.For(m)
 	d.Event, d.Season, d.Episode, d.Quality = "added", i.Seasons, i.Episodes, i.Quality
 	return d
@@ -97,6 +99,11 @@ func (q Queue) read() (file, error) {
 	}
 	if err := json.Unmarshal(b, &f); err != nil {
 		return f, fmt.Errorf("queue file is damaged: %w", err)
+	}
+	for i, it := range f.Items {
+		if it.Media == "" {
+			f.Items[i].Media = nomdex.Ask(it.Kind, strconv.Itoa(it.TMDB))
+		}
 	}
 	return f, nil
 }
@@ -223,11 +230,11 @@ func (w Worker) Next(now time.Time) (it Item, ok bool, err error) {
 		busy := map[string]bool{}
 		for _, x := range f.Items {
 			if x.State == Running {
-				busy[fmt.Sprint(x.Kind, x.TMDB)] = true
+				busy[x.Media] = true
 			}
 		}
 		for i, x := range f.Items {
-			if x.State == Waiting && !x.Paused && !x.RetryAt.After(now) && !busy[fmt.Sprint(x.Kind, x.TMDB)] {
+			if x.State == Waiting && !x.Paused && !x.RetryAt.After(now) && !busy[x.Media] {
 				f.Items[i].State = Running
 				it, ok = f.Items[i], true
 				f.Items[i].Quiet = false

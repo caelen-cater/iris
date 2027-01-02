@@ -14,7 +14,8 @@ import (
 	"time"
 
 	"github.com/caelen-cater/iris/internal/config"
-	"github.com/caelen-cater/iris/internal/tmdb"
+	"github.com/caelen-cater/iris/internal/nomdex"
+	"github.com/caelen-cater/iris/internal/nomdex/fakenomdex"
 )
 
 type record struct {
@@ -37,18 +38,17 @@ func show(t *testing.T, parallel int) (*Runner, *record) {
 	body := append([]byte("\x00\x00\x00\x10ftypisom\x00\x00\x00\x00\x00\x00\x00\x08moov"), binary.BigEndian.AppendUint32(nil, 108)...)
 	body = append(append(body, "mdat"...), make([]byte, 100)...)
 	rec := &record{}
+	var eps []fakenomdex.Entry
+	for i := range 6 {
+		eps = append(eps, fakenomdex.Episode(1, i+1, "x", "1990-01-01"))
+	}
+	nomdex := fakenomdex.Handler(fakenomdex.Show(1, "Show", eps...))
 	var s *httptest.Server
 	s = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		p := r.URL.Path
 		switch {
-		case p == "/3/tv/1":
-			w.Write([]byte(`{"name":"Show","seasons":[{"season_number":1}],"external_ids":{"imdb_id":"tt1"}}`))
-		case p == "/3/tv/1/season/1":
-			var eps []string
-			for i := range 6 {
-				eps = append(eps, fmt.Sprintf(`{"episode_number":%d,"name":"x"}`, i+1))
-			}
-			w.Write([]byte(`{"episodes":[` + strings.Join(eps, ",") + `]}`))
+		case strings.HasPrefix(p, "/v1"):
+			nomdex(w, r)
 		case strings.HasPrefix(p, "/file/"):
 			rec.mu.Lock()
 			rec.order = append(rec.order, fmt.Sprintf("%s+%d", p[6:], rec.now))
@@ -68,18 +68,18 @@ func show(t *testing.T, parallel int) (*Runner, *record) {
 	}))
 	t.Cleanup(s.Close)
 	c := config.Default()
-	c.DownloadDir, c.Services, c.SearchKey, c.Parallel = t.TempDir(), []config.Service{{URL: s.URL}}, "t", parallel
+	c.DownloadDir, c.Services, c.SearchKey, c.Parallel = t.TempDir(), []config.Service{{URL: s.URL}}, fakenomdex.Key, parallel
 	r, err := New(c, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
-	r.TMDB.Base = s.URL + "/3"
+	r.Nomdex.Base = s.URL + "/v1"
 	return r, rec
 }
 
 func TestFirstEpisodeFinishesFirst(t *testing.T) {
 	r, rec := show(t, 3)
-	if err := r.Run(context.Background(), Request{Kind: tmdb.TV, ID: 1, Episodes: "2-6"}); err != nil {
+	if err := r.Run(context.Background(), Request{Kind: nomdex.TV, ID: fakenomdex.ID(1), Episodes: "2-6"}); err != nil {
 		t.Fatal(err)
 	}
 	o, most := rec.take()
@@ -87,7 +87,7 @@ func TestFirstEpisodeFinishesFirst(t *testing.T) {
 		t.Errorf("order %v, %d at once", o, most)
 	}
 	// Fetch only episode 1
-	err := r.Run(context.Background(), Request{Kind: tmdb.TV, ID: 1})
+	err := r.Run(context.Background(), Request{Kind: nomdex.TV, ID: fakenomdex.ID(1)})
 	if o, _ := rec.take(); err != nil || len(o) != 1 {
 		t.Errorf("%v %v", o, err)
 	}
@@ -95,7 +95,7 @@ func TestFirstEpisodeFinishesFirst(t *testing.T) {
 
 func TestNoPriority(t *testing.T) {
 	r, rec := show(t, 4)
-	if err := r.Run(context.Background(), Request{Kind: tmdb.TV, ID: 1, Priority: new(int)}); err != nil {
+	if err := r.Run(context.Background(), Request{Kind: nomdex.TV, ID: fakenomdex.ID(1), Priority: new(int)}); err != nil {
 		t.Fatal(err)
 	}
 	if o, most := rec.take(); len(o) != 6 || most != 4 {
@@ -107,7 +107,7 @@ func TestStopping(t *testing.T) {
 	r, rec := show(t, 2)
 	ctx, stop := context.WithCancel(context.Background())
 	time.AfterFunc(60*time.Millisecond, stop)
-	if err := r.Run(ctx, Request{Kind: tmdb.TV, ID: 1}); err != context.Canceled {
+	if err := r.Run(ctx, Request{Kind: nomdex.TV, ID: fakenomdex.ID(1)}); err != context.Canceled {
 		t.Error(err)
 	}
 	if o, _ := rec.take(); len(o) > 3 {
@@ -118,7 +118,7 @@ func TestStopping(t *testing.T) {
 func TestPriorityCount(t *testing.T) {
 	r, rec := show(t, 4)
 	n := 3
-	if err := r.Run(context.Background(), Request{Kind: tmdb.TV, ID: 1, Priority: &n}); err != nil {
+	if err := r.Run(context.Background(), Request{Kind: nomdex.TV, ID: fakenomdex.ID(1), Priority: &n}); err != nil {
 		t.Fatal(err)
 	}
 	o, most := rec.take()
@@ -131,13 +131,13 @@ func TestProfileChangesTheRun(t *testing.T) {
 	r, _ := show(t, 4)
 	other := t.TempDir()
 	r.Cfg.Profiles = map[string]map[string]any{"laptop": {"download_dir": filepath.Join(other, "l"), "priority": int64(0)}}
-	if err := r.Run(context.Background(), Request{Kind: tmdb.TV, ID: 1, Episodes: "1", Seasons: "1", Profile: "laptop"}); err != nil {
+	if err := r.Run(context.Background(), Request{Kind: nomdex.TV, ID: fakenomdex.ID(1), Episodes: "1", Seasons: "1", Profile: "laptop"}); err != nil {
 		t.Fatal(err)
 	}
 	if ps, _ := filepath.Glob(filepath.Join(other, "l", "TV Shows", "*", "*", "*.mp4")); len(ps) != 1 {
 		t.Error("ignored the profile's folder")
 	}
-	if err := r.Run(context.Background(), Request{Kind: tmdb.TV, ID: 1, Profile: "gone"}); err == nil || !strings.Contains(err.Error(), "laptop") {
+	if err := r.Run(context.Background(), Request{Kind: nomdex.TV, ID: fakenomdex.ID(1), Profile: "gone"}); err == nil || !strings.Contains(err.Error(), "laptop") {
 		t.Error(err)
 	}
 }
@@ -146,7 +146,7 @@ func TestSettingsForOne(t *testing.T) {
 	r, rec := show(t, 4)
 	other := t.TempDir()
 	r.Cfg.Profiles = map[string]map[string]any{"laptop": {"download_dir": filepath.Join(other, "l"), "quality": "4k"}}
-	if err := r.Run(context.Background(), Request{Kind: tmdb.TV, ID: 1, Seasons: "1", Episodes: "1", Profile: "laptop",
+	if err := r.Run(context.Background(), Request{Kind: nomdex.TV, ID: fakenomdex.ID(1), Seasons: "1", Episodes: "1", Profile: "laptop",
 		Settings: map[string]string{"download_dir": filepath.Join(other, "mine"), "quality": "720p"}}); err != nil {
 		t.Fatal(err)
 	}
@@ -155,7 +155,7 @@ func TestSettingsForOne(t *testing.T) {
 	}
 	rec.take()
 	for _, bad := range []map[string]string{{"quality": "big"}, {"tmdb_token": "x"}, {"what": "x"}} {
-		if err := r.Run(context.Background(), Request{Kind: tmdb.TV, ID: 1, Settings: bad}); err == nil {
+		if err := r.Run(context.Background(), Request{Kind: nomdex.TV, ID: fakenomdex.ID(1), Settings: bad}); err == nil {
 			t.Errorf("%v was fine", bad)
 		}
 	}

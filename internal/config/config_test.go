@@ -16,7 +16,7 @@ func TestSaveLoad(t *testing.T) {
 	if err != nil || len(c.Missing()) != 2 {
 		t.Fatalf("no file yet: %v, missing %v", err, c.Missing())
 	}
-	c.SearchKey, c.Services = "a", []Service{{URL: "http://media.local/key=SECRET/manifest.json"}, {"stremio://two.local", "tv"}}
+	c.SearchKey, c.Services = "ndx_a", []Service{{URL: "http://media.local/key=SECRET/manifest.json"}, {"stremio://two.local", "tv"}}
 	c.DownloadDir = "/lib"
 	c.Mirrors = []Mirror{{Name: "nas", Type: SFTP, Host: "nas.local", Port: 22}, {Name: "b2", Type: S3, Bucket: "films"}}
 	if err := c.Save(); err != nil {
@@ -225,16 +225,16 @@ func TestSearchServer(t *testing.T) {
 		t.Fatal(err)
 	}
 	c := Config{Services: []Service{{URL: "x"}}}
-	for _, bad := range []string{"search.example.com", "ftp://x", "https://", "https://x/3?api_key=1", "https://me:pw@x/3"} {
+	for _, bad := range []string{"search.example.com", "ftp://x", "https://", "https://x/v1?api_key=1", "https://me:pw@x/v1"} {
 		if f.Set(&c, bad) == nil {
 			t.Errorf("%q was allowed", bad)
 		}
 	}
 	if m := c.Missing(); len(m) != 1 {
-		t.Errorf("TMDB needs a token, missing %v", m)
+		t.Errorf("Nomdex needs a key, missing %v", m)
 	}
-	c.SearchKey = "TOKEN"
-	for in, want := range map[string]string{"": "TOKEN", TMDB + "/": "TOKEN", "https://search.example.com/3": ""} {
+	c.SearchKey = "ndx_KEY"
+	for in, want := range map[string]string{"": "ndx_KEY", Nomdex + "/": "ndx_KEY", "https://search.example.com/v1": ""} {
 		c := c
 		if err := f.Set(&c, in); err != nil || c.SearchKey != want || len(c.Missing()) != 0 {
 			t.Errorf("%q: %v, key %q, missing %v", in, err, c.SearchKey, c.Missing())
@@ -242,30 +242,41 @@ func TestSearchServer(t *testing.T) {
 	}
 }
 
-func TestOldToken(t *testing.T) {
+// Keys for TMDB never get sent to Nomdex
+func TestOldKeys(t *testing.T) {
 	p := filepath.Join(t.TempDir(), "config.toml")
 	t.Setenv("IRIS_CONFIG", p)
-	for in, want := range map[string]string{
-		"tmdb_token = 'OLD'":                                   "OLD",
-		"tmdb_token = 'OLD'\nsearch_url = ''":                  "OLD",
-		"tmdb_token = 'OLD'\nsearch_key = 'NEW'":               "NEW",
-		"tmdb_token = 'OLD'\nsearch_url = 'https://x.example'": "",
-		"tmdb_token = 'OLD'\nrd_key = 'RD'":                    "OLD",
+	for in, want := range map[string][2]string{
+		"tmdb_token = 'OLD'\nrd_key = 'RD'":                                {Nomdex, ""},
+		"search_key = 'eyJOLD'":                                            {Nomdex, ""},
+		"search_key = 'OLD'\nsearch_url = 'https://api.themoviedb.org/3'":  {Nomdex, ""},
+		"search_key = 'OLD'\nsearch_url = 'https://api.tmdb.org/3/'":       {Nomdex, ""},
+		"search_key = 'ndx_NEW'\ntmdb_token = 'OLD'":                       {Nomdex, "ndx_NEW"},
+		"search_key = 'MINE'\nsearch_url = 'https://x.example/v1'":         {"https://x.example/v1", "MINE"},
+		"search_key = 'ndx_NEW'\nsearch_url = 'https://api.nomdex.org/v1'": {Nomdex, "ndx_NEW"},
 	} {
 		os.WriteFile(p, []byte(in), 0o600)
 		c, err := Load()
-		if err != nil || c.SearchKey != want {
-			t.Errorf("%s: %q %v", in, c.SearchKey, err)
+		if err != nil || c.SearchURL != want[0] || c.SearchKey != want[1] {
+			t.Errorf("%s: %q %q %v", in, c.SearchURL, c.SearchKey, err)
 		}
 		if err := c.Save(); err != nil {
 			t.Error(err)
 		}
-		if b, _ := os.ReadFile(p); strings.Contains(string(b), "tmdb_token") || strings.Contains(string(b), "rd_key") {
+		if b, _ := os.ReadFile(p); strings.Contains(string(b), "tmdb_token") || strings.Contains(string(b), "rd_key") || strings.Contains(string(b), "OLD") {
 			t.Errorf("still there\n%s", b)
 		}
-		if again, err := Load(); err != nil || again.SearchKey != want {
-			t.Errorf("%s: %q after saving, %v", in, again.SearchKey, err)
+		if again, err := Load(); err != nil || again.SearchURL != want[0] || again.SearchKey != want[1] {
+			t.Errorf("%s: %q %q after saving, %v", in, again.SearchURL, again.SearchKey, err)
 		}
+	}
+	f, _ := FindField("search_key")
+	c := Default()
+	if err := f.Set(&c, "eyJOLD"); err == nil || !strings.Contains(err.Error(), "nomdex.org/keys") {
+		t.Error(err)
+	}
+	if err := f.Set(&c, "ndx_x"); err != nil || f.Set(&c, "") != nil || c.SearchKey != "" {
+		t.Error(err, c.SearchKey)
 	}
 }
 

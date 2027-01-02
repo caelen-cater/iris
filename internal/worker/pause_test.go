@@ -14,8 +14,9 @@ import (
 	"github.com/caelen-cater/iris/internal/config"
 	"github.com/caelen-cater/iris/internal/hook"
 	"github.com/caelen-cater/iris/internal/job"
+	"github.com/caelen-cater/iris/internal/nomdex"
+	"github.com/caelen-cater/iris/internal/nomdex/fakenomdex"
 	"github.com/caelen-cater/iris/internal/queue"
-	"github.com/caelen-cater/iris/internal/tmdb"
 )
 
 // Send a big enough film slowly, until told to hurry up
@@ -28,11 +29,12 @@ func slow(t *testing.T) (w Worker, dir string, fast chan struct{}, log func() st
 	binary.BigEndian.PutUint32(body[24:], size-24)
 	copy(body[28:], "mdat")
 	fast = make(chan struct{})
+	nomdex := fakenomdex.Handler(fakenomdex.Film(1, "Film 1", "1960-01-01"), fakenomdex.Film(2, "Film 2", "1960-01-01"))
 	var s *httptest.Server
 	s = httptest.NewServer(http.HandlerFunc(func(rw http.ResponseWriter, r *http.Request) {
 		switch p := r.URL.Path; {
-		case strings.HasPrefix(p, "/3/movie/"):
-			rw.Write([]byte(`{"title":"Film ` + p[9:] + `","release_date":"1960-01-01","external_ids":{"imdb_id":"tt` + p[9:] + `"}}`))
+		case strings.HasPrefix(p, "/v1"):
+			nomdex(rw, r)
 		case p == "/file":
 			from := 0
 			if h := r.Header.Get("Range"); h != "" {
@@ -66,7 +68,7 @@ func slow(t *testing.T) (w Worker, dir string, fast chan struct{}, log func() st
 	t.Cleanup(s.Close)
 	path := filepath.Join(t.TempDir(), "log")
 	c := config.Default()
-	c.DownloadDir, c.Services, c.SearchKey = filepath.Join(t.TempDir(), "lib"), []config.Service{{URL: s.URL}}, "t"
+	c.DownloadDir, c.Services, c.SearchKey = filepath.Join(t.TempDir(), "lib"), []config.Service{{URL: s.URL}}, fakenomdex.Key
 	add := `echo "$IRIS_EVENT $IRIS_TITLE $IRIS_YEAR $IRIS_QUALITY $IRIS_SIZE" >> ` + path
 	c.Hooks = map[string][]string{"paused": {add}, "resumed": {add}, "started": {add}, "finished": {add}, "queue-finished": {add}}
 	if err := c.Save(); err != nil {
@@ -80,7 +82,7 @@ func slow(t *testing.T) (w Worker, dir string, fast chan struct{}, log func() st
 	w = Worker{Queue: q, Parallel: 2, Poll: 10 * time.Millisecond, Hooks: h, Runner: func(on func(job.Event)) (*job.Runner, error) {
 		r, err := job.New(c, on)
 		if err == nil {
-			r.TMDB.Base = s.URL + "/3"
+			r.Nomdex.Base = s.URL + "/v1"
 		}
 		return r, err
 	}}
@@ -104,8 +106,8 @@ func until(t *testing.T, what string, ok func() bool) {
 
 func TestPauseAndResume(t *testing.T) {
 	w, dir, fast, log := slow(t)
-	a, _ := w.Queue.Add(queue.Item{Kind: tmdb.Movie, TMDB: 1, Title: "Film 1 (1960)"})
-	b, _ := w.Queue.Add(queue.Item{Kind: tmdb.Movie, TMDB: 2, Title: "Film 2 (1960)"})
+	a, _ := w.Queue.Add(queue.Item{Kind: nomdex.Movie, Media: fakenomdex.ID(1), Title: "Film 1 (1960)"})
+	b, _ := w.Queue.Add(queue.Item{Kind: nomdex.Movie, Media: fakenomdex.ID(2), Title: "Film 2 (1960)"})
 	ctx, stop := context.WithCancel(context.Background())
 	done := make(chan struct{})
 	go func() { w.Run(ctx, false); close(done) }()
@@ -158,7 +160,7 @@ func TestPauseAndResume(t *testing.T) {
 	close(fast)
 	Pause(w.Queue, w.Hooks, a.ID, false)
 	until(t, "finishes", func() bool { return state(a.ID) == "" })
-	if st, err := os.Stat(filepath.Join(dir, "Movies", "Film 1 (1960) [1]", "Film 1 (1960) [1].mp4")); err != nil || st.Size() != 40<<20 {
+	if st, err := os.Stat(filepath.Join(dir, "Movies", "Film 1 (1960) [fake0001]", "Film 1 (1960) [fake0001].mp4")); err != nil || st.Size() != 40<<20 {
 		t.Error("not in the library", err)
 	}
 	var got []string

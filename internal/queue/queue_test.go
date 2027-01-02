@@ -2,14 +2,19 @@ package queue
 
 import (
 	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
 	"sync"
 	"testing"
 	"time"
 
-	"github.com/caelen-cater/iris/internal/tmdb"
+	"github.com/caelen-cater/iris/internal/nomdex"
 )
 
-func film(id int) Item { return Item{Kind: tmdb.Movie, TMDB: id, Title: "x"} }
+func film(id int) Item {
+	return Item{Kind: nomdex.Movie, Media: fmt.Sprintf("fake%04d", id), Title: "x"}
+}
 
 func TestDoneItemsLeave(t *testing.T) {
 	q := Queue{t.TempDir()}
@@ -107,7 +112,7 @@ func TestProfilesQueueSeparately(t *testing.T) {
 		t.Fatal(err)
 	}
 	for i, p := range []string{"", "tv", "tv"} {
-		if _, err := q.Add(Item{Kind: tmdb.Movie, TMDB: 1, Profile: p}); (err == nil) != (i < 2) {
+		if _, err := q.Add(Item{Kind: nomdex.Movie, Media: "fake0001", Profile: p}); (err == nil) != (i < 2) {
 			t.Errorf("profile %q: %v", p, err)
 		}
 	}
@@ -126,5 +131,18 @@ func TestFinalFailure(t *testing.T) {
 	q.Retry(a.ID)
 	if items, _ := q.Items(); items[0].State != Waiting || items[0].Available != nil {
 		t.Errorf("%+v", items[0])
+	}
+}
+
+// Queues from before Nomdex only have TMDB IDs
+func TestOldQueue(t *testing.T) {
+	q := Queue{t.TempDir()}
+	os.WriteFile(filepath.Join(q.dir, "queue.json"), []byte(`{"next":3,"items":[{"id":1,"kind":"movie","tmdb":775,"title":"A","state":"waiting"},{"id":2,"kind":"tv","tmdb":775,"title":"B","state":"waiting"}]}`), 0o600)
+	items, err := q.Items()
+	if err != nil || len(items) != 2 || items[0].Media != "tmdb:movie:775" || items[1].Media != "tmdb:tv:775" {
+		t.Errorf("%+v %v", items, err)
+	}
+	if it, err := q.Add(film(1)); err != nil || it.ID != 3 {
+		t.Errorf("%+v %v", it, err)
 	}
 }

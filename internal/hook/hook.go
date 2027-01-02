@@ -16,7 +16,7 @@ import (
 
 	"github.com/caelen-cater/iris/internal/config"
 	"github.com/caelen-cater/iris/internal/library"
-	"github.com/caelen-cater/iris/internal/tmdb"
+	"github.com/caelen-cater/iris/internal/nomdex"
 )
 
 // Details are sent to every hook, empty or 0 when they don't apply
@@ -35,8 +35,8 @@ type Details struct {
 	Error   string `json:"error"`
 }
 
-func For(m tmdb.Media) Details {
-	return Details{Title: m.Title, Year: m.Year, Type: string(m.Kind), TMDB: m.ID}
+func For(m nomdex.Media) Details {
+	return Details{Title: m.Title, Year: m.Year, Type: string(m.Kind), TMDB: m.TMDB}
 }
 
 // Example makes up details for a test
@@ -44,14 +44,14 @@ func Example(c config.Config, event string) Details {
 	if event == "queue-finished" {
 		return Details{Event: event}
 	}
-	m := tmdb.Media{Kind: tmdb.TV, ID: 1234, Title: "Example Show", Year: "2020"}
+	m := nomdex.Media{Kind: nomdex.TV, ID: "ex4mp7e5", TMDB: 1234, Title: "Example Show", Year: "2020"}
 	d := For(m)
 	d.Event, d.Season, d.Episode = event, "1", "2"
 	if event == "added" {
 		return d
 	}
 	d.Quality, d.Size = "1080p", 1_500_000_000
-	d.File = library.EpisodePath(c.DownloadDir, m, tmdb.Episode{Season: 1, Number: 2, Name: "Example Episode"}) + ".mkv"
+	d.File = library.EpisodePath(c.DownloadDir, m, nomdex.Episode{Season: 1, Number: 2, Name: "Example Episode"}) + ".mkv"
 	if event == "failed" {
 		d.Error = "this is only a test"
 	}

@@ -17,7 +17,8 @@ import (
 
 	"github.com/caelen-cater/iris/internal/config"
 	"github.com/caelen-cater/iris/internal/hook"
-	"github.com/caelen-cater/iris/internal/tmdb"
+	"github.com/caelen-cater/iris/internal/nomdex"
+	"github.com/caelen-cater/iris/internal/nomdex/fakenomdex"
 )
 
 // Serve one film from a handler and log every hook
@@ -27,15 +28,14 @@ func watched(t *testing.T, file http.HandlerFunc) (*Runner, func() []string) {
 	}
 	t.Setenv("XDG_STATE_HOME", t.TempDir())
 	t.Setenv("IRIS_CONFIG", filepath.Join(t.TempDir(), "config.toml"))
+	nomdex := fakenomdex.Handler(fakenomdex.Film(1, "Film", "1960-01-01"))
 	var s *httptest.Server
 	s = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		switch r.URL.Path {
-		case "/3/movie/1":
-			w.Write([]byte(`{"title":"Film","release_date":"1960-01-01","external_ids":{"imdb_id":"tt1"}}`))
-		case "/file":
+		switch {
+		case strings.HasPrefix(r.URL.Path, "/v1"):
+			nomdex(w, r)
+		case r.URL.Path == "/file":
 			file(w, r)
-		case "/3/movie/9":
-			w.WriteHeader(404)
 		default:
 			fmt.Fprintf(w, `{"streams":[{"name":"720p","url":"%s/file"}]}`, s.URL)
 		}
@@ -43,7 +43,7 @@ func watched(t *testing.T, file http.HandlerFunc) (*Runner, func() []string) {
 	t.Cleanup(s.Close)
 	c := config.Default()
 	root := t.TempDir()
-	c.DownloadDir, c.Services, c.SearchKey = filepath.Join(root, "library"), []config.Service{{URL: s.URL + "/manifest.json"}}, "t"
+	c.DownloadDir, c.Services, c.SearchKey = filepath.Join(root, "library"), []config.Service{{URL: s.URL + "/manifest.json"}}, fakenomdex.Key
 	log := filepath.Join(root, "log")
 	c.Hooks = map[string][]string{}
 	for _, e := range config.HookEvents {
@@ -56,8 +56,8 @@ func watched(t *testing.T, file http.HandlerFunc) (*Runner, func() []string) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	r.TMDB.Base = s.URL + "/3"
-	r.TMDB.Patience, r.Source.Patience = 0, 0
+	r.Nomdex.Base = s.URL + "/v1"
+	r.Nomdex.Patience, r.Source.Patience = 0, 0
 	r.Get.Wait = time.Millisecond
 	r.Hooks = hook.New(func(s string) { t.Error(s) })
 	return r, func() []string {
@@ -102,13 +102,13 @@ func TestHooksThroughADrop(t *testing.T) {
 			}
 			http.ServeContent(w, r, "", time.Time{}, bytes.NewReader(body))
 		})
-		if err := r.Run(context.Background(), Request{Kind: tmdb.Movie, ID: 1}); err != nil {
+		if err := r.Run(context.Background(), Request{Kind: nomdex.Movie, ID: fakenomdex.ID(1)}); err != nil {
 			t.Fatal(err)
 		}
 		if first {
-			same(t, log(), "started Downloading", "ready Downloading", "paused Downloading", "resumed Downloading", "finished Film (1960) [1]")
+			same(t, log(), "started Downloading", "ready Downloading", "paused Downloading", "resumed Downloading", "finished Film (1960) [fake0001]")
 		} else {
-			same(t, log(), "started Downloading", "paused Downloading", "resumed Downloading", "ready Film (1960) [1]", "finished Film (1960) [1]")
+			same(t, log(), "started Downloading", "paused Downloading", "resumed Downloading", "ready Film (1960) [fake0001]", "finished Film (1960) [fake0001]")
 		}
 		es, _ := os.ReadDir(filepath.Join(filepath.Dir(r.Cfg.DownloadDir), "Downloading"))
 		if len(es) != 1 || es[0].Name() != ".ignore" {
@@ -138,7 +138,7 @@ func TestStoppedThenCarriesOn(t *testing.T) {
 			stop()
 		}
 	}
-	if err := r.Run(ctx, Request{Kind: tmdb.Movie, ID: 1}); err != context.Canceled {
+	if err := r.Run(ctx, Request{Kind: nomdex.Movie, ID: fakenomdex.ID(1)}); err != context.Canceled {
 		t.Fatal(err)
 	}
 	if got := log(); got[0] != "started Downloading" || got[len(got)-1] != "paused Downloading" {
@@ -148,20 +148,20 @@ func TestStoppedThenCarriesOn(t *testing.T) {
 	if _, err := os.Stat(r.Cfg.DownloadDir); err == nil {
 		t.Error("something is in the library already")
 	}
-	if _, err := os.Stat(filepath.Join(filepath.Dir(r.Cfg.DownloadDir), "Downloading", "Film (1960) [1].mp4")); err != nil {
+	if _, err := os.Stat(filepath.Join(filepath.Dir(r.Cfg.DownloadDir), "Downloading", "Film (1960) [fake0001].mp4")); err != nil {
 		t.Error("can't be watched under its real name:", err)
 	}
 	r.On = func(Event) {}
-	if err := r.Run(context.Background(), Request{Kind: tmdb.Movie, ID: 1}); err != nil {
+	if err := r.Run(context.Background(), Request{Kind: nomdex.Movie, ID: fakenomdex.ID(1)}); err != nil {
 		t.Fatal(err)
 	}
-	if got := log(); got[0] != "resumed Downloading" || got[len(got)-1] != "finished Film (1960) [1]" {
+	if got := log(); got[0] != "resumed Downloading" || got[len(got)-1] != "finished Film (1960) [fake0001]" {
 		t.Errorf("%q", got)
 	}
 	if len(ranges) != 2 || ranges[1] == "" {
 		t.Errorf("started over: %q", ranges)
 	}
-	if got, _ := os.ReadFile(filepath.Join(r.Cfg.DownloadDir, "Movies", "Film (1960) [1]", "Film (1960) [1].mp4")); !bytes.Equal(got, body) {
+	if got, _ := os.ReadFile(filepath.Join(r.Cfg.DownloadDir, "Movies", "Film (1960) [fake0001]", "Film (1960) [fake0001].mp4")); !bytes.Equal(got, body) {
 		t.Error("file came out wrong")
 	}
 }
@@ -195,7 +195,7 @@ func TestFailedOnlyWhenGivingUp(t *testing.T) {
 	for _, retries := range []bool{true, false} {
 		r.Retries = retries
 		for _, id := range []int{1, 9} {
-			if err := r.Run(context.Background(), Request{Kind: tmdb.Movie, ID: id}); err == nil {
+			if err := r.Run(context.Background(), Request{Kind: nomdex.Movie, ID: fakenomdex.ID(id)}); err == nil {
 				t.Error("should fail")
 			}
 		}

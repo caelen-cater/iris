@@ -15,7 +15,8 @@ import (
 
 	"github.com/caelen-cater/iris/internal/config"
 	"github.com/caelen-cater/iris/internal/download/faketorrent"
-	"github.com/caelen-cater/iris/internal/tmdb"
+	"github.com/caelen-cater/iris/internal/nomdex"
+	"github.com/caelen-cater/iris/internal/nomdex/fakenomdex"
 )
 
 func clipOf(size int, fill byte) []byte {
@@ -28,25 +29,23 @@ func pack(t *testing.T) (r *Runner, one, two []byte, events func() []Event) {
 	t.Setenv("XDG_STATE_HOME", t.TempDir())
 	one, two = clipOf(700_000, 1), clipOf(800_000, 2)
 	seed := faketorrent.New(t, map[string][]byte{"Show.S01E01.mp4": one, "Show.S01E02.mp4": two, "notes.txt": []byte("hi")})
+	nomdex := fakenomdex.Handler(fakenomdex.Show(1, "Show", fakenomdex.Episode(1, 1, "x", "1990-01-01"), fakenomdex.Episode(1, 2, "y", "1990-01-08")))
 	s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		switch r.URL.Path {
-		case "/3/tv/1":
-			w.Write([]byte(`{"name":"Show","seasons":[{"season_number":1}],"external_ids":{"imdb_id":"tt1"}}`))
-		case "/3/tv/1/season/1":
-			w.Write([]byte(`{"episodes":[{"episode_number":1,"name":"x"},{"episode_number":2,"name":"y"}]}`))
-		default:
-			fmt.Fprintf(w, `{"streams":[{"name":"720p","infoHash":"%s","sources":["tracker:%s"]}]}`, seed.Hash, seed.Tracker)
+		if strings.HasPrefix(r.URL.Path, "/v1") {
+			nomdex(w, r)
+			return
 		}
+		fmt.Fprintf(w, `{"streams":[{"name":"720p","infoHash":"%s","sources":["tracker:%s"]}]}`, seed.Hash, seed.Tracker)
 	}))
 	t.Cleanup(s.Close)
 	c := config.Default()
-	c.DownloadDir, c.Services, c.SearchKey = t.TempDir(), []config.Service{{URL: s.URL}}, "t"
+	c.DownloadDir, c.Services, c.SearchKey = t.TempDir(), []config.Service{{URL: s.URL}}, fakenomdex.Key
 	var got []Event
 	r, err := New(c, func(e Event) { got = append(got, e) })
 	if err != nil {
 		t.Fatal(err)
 	}
-	r.TMDB.Base, r.Get.Swarm, r.Get.Meet, r.Get.Again = s.URL+"/3", faketorrent.Local, 20*time.Second, 200*time.Millisecond
+	r.Nomdex.Base, r.Get.Swarm, r.Get.Meet, r.Get.Again = s.URL+"/v1", faketorrent.Local, 20*time.Second, 200*time.Millisecond
 	r.PendingGap, r.PendingFor = 20*time.Millisecond, 5*time.Second
 	return r, one, two, func() []Event { return got }
 }
@@ -66,14 +65,14 @@ func saved(t *testing.T, r *Runner, one, two []byte) {
 
 func TestTorrentPack(t *testing.T) {
 	r, one, two, events := pack(t)
-	if err := r.Run(t.Context(), Request{Kind: tmdb.TV, ID: 1, DryRun: true}); err != nil {
+	if err := r.Run(t.Context(), Request{Kind: nomdex.TV, ID: fakenomdex.ID(1), DryRun: true}); err != nil {
 		t.Fatal(err)
 	}
 	es := slices.DeleteFunc(events(), func(e Event) bool { return e.Status != Planned })
 	if len(es) != 2 || es[0].Total != int64(len(one)) || es[1].Total != int64(len(two)) || !strings.Contains(fmt.Sprint(es[1]), "S01E02") {
 		t.Errorf("%+v", es)
 	}
-	if err := r.Run(t.Context(), Request{Kind: tmdb.TV, ID: 1}); err != nil {
+	if err := r.Run(t.Context(), Request{Kind: nomdex.TV, ID: fakenomdex.ID(1)}); err != nil {
 		t.Fatal(err)
 	}
 	saved(t, r, one, two)

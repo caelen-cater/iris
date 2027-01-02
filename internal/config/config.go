@@ -34,7 +34,7 @@ type Config struct {
 	Mirrors        []Mirror                  `toml:"mirrors,omitempty"`
 	Profiles       map[string]map[string]any `toml:"profiles,omitempty"`
 	Hooks          map[string][]string       `toml:"hooks,omitempty"`
-	// Only read, to turn them into a mirror and search_key, or to drop them
+	// Only read, to turn it into a mirror or to drop them
 	Old      *Mirror `toml:"sftp,omitempty"`
 	OldToken string  `toml:"tmdb_token,omitempty"`
 	OldRD    string  `toml:"rd_key,omitempty"`
@@ -42,13 +42,13 @@ type Config struct {
 
 var HookEvents = []string{"added", "started", "ready", "finished", "failed", "paused", "resumed", "queue-finished"}
 
-const TMDB = "https://api.themoviedb.org/3"
+const Nomdex = "https://api.nomdex.org/v1"
 
 func Default() Config {
 	home, _ := os.UserHomeDir()
 	return Config{
 		DownloadDir: filepath.Join(home, "Media"),
-		SearchURL:   TMDB,
+		SearchURL:   Nomdex,
 		Quality:     "best",
 		Parallel:    3,
 		Priority:    1,
@@ -88,8 +88,12 @@ func Load() (Config, error) {
 		return c, fmt.Errorf("%s: unknown setting %q", p, u[0].String())
 	}
 	c.moveSFTP()
-	if c.SearchKey == "" && c.OnTMDB() {
-		c.SearchKey = c.OldToken
+	if host := searchHost(c.SearchURL); host == "api.themoviedb.org" || host == "api.tmdb.org" {
+		c.SearchURL = Nomdex
+	}
+	// Drop keys that were for TMDB
+	if c.OnNomdex() && checkKey(c.SearchKey) != nil {
+		c.SearchKey = ""
 	}
 	c.OldToken, c.OldRD = "", ""
 	for i, m := range c.Mirrors {
@@ -176,7 +180,7 @@ func (c Config) Unfinished() (string, error) {
 func (c Config) Missing() []string {
 	var m []string
 	// Other servers might not need one
-	if c.SearchKey == "" && c.OnTMDB() {
+	if c.SearchKey == "" && c.OnNomdex() {
 		m = append(m, "search_key")
 	}
 	if len(c.Services) == 0 {
@@ -185,14 +189,11 @@ func (c Config) Missing() []string {
 	return m
 }
 
-// OnTMDB is if searches go to TMDB and not another server
-func (c Config) OnTMDB() bool {
-	host := searchHost(c.SearchURL)
-	return host == "api.themoviedb.org" || host == "api.tmdb.org"
-}
+// OnNomdex is if searches go to Nomdex and not another server
+func (c Config) OnNomdex() bool { return searchHost(c.SearchURL) == searchHost(Nomdex) }
 
 func searchHost(s string) string {
-	u, err := url.Parse(cmp.Or(s, TMDB))
+	u, err := url.Parse(cmp.Or(s, Nomdex))
 	if err != nil {
 		return ""
 	}

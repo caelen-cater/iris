@@ -7,8 +7,9 @@ import (
 	"testing"
 
 	"github.com/caelen-cater/iris/internal/config"
+	"github.com/caelen-cater/iris/internal/nomdex"
+	"github.com/caelen-cater/iris/internal/nomdex/fakenomdex"
 	"github.com/caelen-cater/iris/internal/remote/fakes3"
-	"github.com/caelen-cater/iris/internal/tmdb"
 )
 
 func two(t *testing.T, r *Runner) (nas, b2 *fakes3.Server, seen func() []Event) {
@@ -43,17 +44,17 @@ func last(es []Event, s Status) (out []Event) {
 func TestSendsToEveryMirror(t *testing.T) {
 	r, rec := show(t, 3)
 	nas, b2, seen := two(t, r)
-	ask := Request{Kind: tmdb.TV, ID: 1, Episodes: "1-3"}
+	ask := Request{Kind: nomdex.TV, ID: fakenomdex.ID(1), Episodes: "1-3"}
 	if err := r.Run(t.Context(), ask); err != nil {
 		t.Fatal(err)
 	}
-	const name = "TV Shows/Show [1]/Season 1/Show - S01E02 - x [1].mp4"
+	const name = "TV Shows/Show [fake0001]/Season 1/Show - S01E02 - x [fake0001].mp4"
 	if len(nas.Files) != 3 || len(b2.Files) != 3 || nas.Files["media/"+name] == nil || b2.Files[name] == nil || kept(r) != 0 {
 		t.Errorf("%d on nas, %d on b2, %d still here", len(nas.Files), len(b2.Files), kept(r))
 	}
 	es := seen()
 	saved := last(es, Saved)
-	if len(saved) != 3 || len(saved[0].Places) != 2 || !strings.HasPrefix(saved[0].Places[0], "s3://films/media/TV Shows/Show [1]/") || !strings.HasPrefix(saved[0].Places[1], "s3://films/TV Shows/Show [1]/") {
+	if len(saved) != 3 || len(saved[0].Places) != 2 || !strings.HasPrefix(saved[0].Places[0], "s3://films/media/TV Shows/Show [fake0001]/") || !strings.HasPrefix(saved[0].Places[1], "s3://films/TV Shows/Show [fake0001]/") {
 		t.Errorf("saved %+v", saved)
 	}
 	if up := last(es, Uploading); len(up) == 0 || up[0].Mirror != "nas" {
@@ -76,7 +77,7 @@ func TestSendsToEveryMirror(t *testing.T) {
 func TestMirrorDown(t *testing.T) {
 	r, rec := show(t, 2)
 	nas, b2, seen := two(t, r)
-	ask := Request{Kind: tmdb.TV, ID: 1, Episodes: "1-2"}
+	ask := Request{Kind: nomdex.TV, ID: fakenomdex.ID(1), Episodes: "1-2"}
 	b2.Down = true
 	err := r.Run(t.Context(), ask)
 	if err == nil || !strings.Contains(err.Error(), "couldn't send it to b2") || len(nas.Files) != 2 || kept(r) != 2 {
@@ -99,7 +100,7 @@ func TestMirrorDown(t *testing.T) {
 
 	// Don't download anything if there's nowhere to send it
 	nas.Down, b2.Down = true, true
-	if err := r.Run(t.Context(), Request{Kind: tmdb.TV, ID: 1}); err == nil || !strings.Contains(err.Error(), "nas: ") || !strings.Contains(err.Error(), "b2: ") {
+	if err := r.Run(t.Context(), Request{Kind: nomdex.TV, ID: fakenomdex.ID(1)}); err == nil || !strings.Contains(err.Error(), "nas: ") || !strings.Contains(err.Error(), "b2: ") {
 		t.Error(err)
 	}
 	if o, _ := rec.take(); len(o) != 0 {
@@ -112,7 +113,7 @@ func TestMirrorAddedLater(t *testing.T) {
 	nas, b2, _ := two(t, r)
 	all := r.Cfg.Mirrors
 	r.Cfg.Mirrors = all[:1]
-	ask := Request{Kind: tmdb.TV, ID: 1, Episodes: "1"}
+	ask := Request{Kind: nomdex.TV, ID: fakenomdex.ID(1), Episodes: "1"}
 	if err := r.Run(t.Context(), ask); err != nil {
 		t.Fatal(err)
 	}
@@ -133,7 +134,7 @@ func TestStaysWithTheShow(t *testing.T) {
 	p := filepath.Join(r.Cfg.DownloadDir, "Mine", filepath.FromSlash(old))
 	os.MkdirAll(filepath.Dir(p), 0o755)
 	os.WriteFile(p, []byte("x"), 0o644)
-	if err := r.Run(t.Context(), Request{Kind: tmdb.TV, ID: 1, Episodes: "1-3"}); err != nil {
+	if err := r.Run(t.Context(), Request{Kind: nomdex.TV, ID: fakenomdex.ID(1), Episodes: "1-3"}); err != nil {
 		t.Fatal(err)
 	}
 	all, _ := os.ReadDir(filepath.Dir(p))
@@ -144,10 +145,10 @@ func TestStaysWithTheShow(t *testing.T) {
 	r, _ = show(t, 2)
 	_, b2, _ := two(t, r)
 	b2.Files[old] = []byte("x")
-	if err := r.Run(t.Context(), Request{Kind: tmdb.TV, ID: 1, Episodes: "2"}); err != nil {
+	if err := r.Run(t.Context(), Request{Kind: nomdex.TV, ID: fakenomdex.ID(1), Episodes: "2"}); err != nil {
 		t.Fatal(err)
 	}
-	if b2.Files["Show [1]/Season 1/Show - S01E02 - x [1].mp4"] == nil {
+	if b2.Files["Show [1]/Season 1/Show - S01E02 - x [fake0001].mp4"] == nil {
 		t.Errorf("%d files on b2", len(b2.Files))
 	}
 }

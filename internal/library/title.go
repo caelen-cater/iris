@@ -17,7 +17,7 @@ func (e Entry) Title() string {
 	if at := epPattern.FindStringIndex(name); at != nil && !e.Movie {
 		return name[:at[0]]
 	}
-	return strings.TrimSpace(idPattern.ReplaceAllString(name, ""))
+	return strings.TrimSpace(strings.TrimSuffix(name, "["+e.ID+"]"))
 }
 
 // Some characters can't be in file names, so only compare letters and numbers
@@ -30,7 +30,7 @@ func plain(s string) string {
 	}, s)
 }
 
-// Titled keeps the files of one film or show, by its title or TMDB ID
+// Titled keeps the files of one film or show, by its title or ID
 func (ix Index) Titled(want string) (Index, error) {
 	w := plain(want)
 	var same, byID Index

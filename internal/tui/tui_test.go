@@ -24,10 +24,11 @@ import (
 	"github.com/caelen-cater/iris/internal/doctor"
 	"github.com/caelen-cater/iris/internal/hook"
 	"github.com/caelen-cater/iris/internal/job"
+	"github.com/caelen-cater/iris/internal/nomdex"
+	"github.com/caelen-cater/iris/internal/nomdex/fakenomdex"
 	"github.com/caelen-cater/iris/internal/poster"
 	"github.com/caelen-cater/iris/internal/queue"
 	"github.com/caelen-cater/iris/internal/remote/fakes3"
-	"github.com/caelen-cater/iris/internal/tmdb"
 	"github.com/caelen-cater/iris/internal/worker"
 )
 
@@ -39,17 +40,22 @@ func newTest(t *testing.T) (*model, string) {
 	t.Setenv("XDG_STATE_HOME", "")
 	video := binary.BigEndian.AppendUint32([]byte("\x00\x00\x00\x10ftypisom\x00\x00\x00\x00\x00\x00\x00\x08moov"), 1008)
 	video = append(append(video, "mdat"...), make([]byte, 1000)...)
+	film := fakenomdex.Film(1, "Film", "1960-01-01").With(fakenomdex.Entry{
+		"duration_seconds": 96 * 60, "genres": []string{"horror"},
+		"description": map[string]string{"text": strings.Repeat("Some people in a house. ", 12), "source_url": "https://en.wikipedia.org/wiki/Film"},
+		"credits": []map[string]any{
+			{"creator": map[string]string{"name": "A Director"}, "role": "director"},
+			{"creator": map[string]string{"name": "An Actor"}, "role": "actor", "detail": "Ben"},
+		},
+	})
+	found := fakenomdex.Handler(film, fakenomdex.Show(2, "Show on Film", fakenomdex.Episode(1, 1, "A", "1990-01-01"), fakenomdex.Episode(2, 1, "B", "1991-01-01")))
 	var s *httptest.Server
 	s = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch p := r.URL.Path; {
-		case p == "/3/search/multi":
-			w.Write([]byte(`{"results":[{"id":1,"media_type":"movie","title":"Film","release_date":"1960-01-01"},{"id":2,"media_type":"tv","name":"Show"}]}`))
-		case p == "/3/movie/1":
-			w.Write([]byte(`{"title":"Film","release_date":"1960-01-01","runtime":96,"poster_path":"` + s.URL + `/poster","tagline":"Be afraid","overview":"` + strings.Repeat("Some people in a house. ", 12) + `","vote_average":7.6,"vote_count":1234,"genres":[{"name":"Horror"}],"external_ids":{"imdb_id":"tt1"},"credits":{"cast":[{"name":"An Actor","character":"Ben"}],"crew":[{"name":"A Director","job":"Director"}]}}`))
+		case strings.HasPrefix(p, "/v1"):
+			found(w, r)
 		case p == "/poster":
 			png.Encode(w, image.NewRGBA(image.Rect(0, 0, 200, 300)))
-		case p == "/3/tv/2":
-			w.Write([]byte(`{"name":"Show","seasons":[{"season_number":1},{"season_number":2}],"external_ids":{"imdb_id":"tt2"}}`))
 		case strings.HasSuffix(p, ".json"):
 			w.Write([]byte(`{"streams":[{"name":"720p","url":"` + s.URL + `/file"}]}`))
 		case strings.HasSuffix(p, "/releases/latest"):
@@ -65,12 +71,13 @@ func newTest(t *testing.T) (*model, string) {
 			w.WriteHeader(404)
 		}
 	}))
+	film["image"] = map[string]string{"url": s.URL + "/poster"}
 	t.Cleanup(s.Close)
 	ctx, cancel := context.WithCancel(context.Background())
 	m, err := newModel(ctx, "2.0.0", func(c config.Config, on func(job.Event)) (*job.Runner, error) {
 		r, err := job.New(c, on)
 		if err == nil {
-			r.TMDB.Base = s.URL + "/3"
+			r.Nomdex.Base = s.URL + "/v1"
 		}
 		return r, err
 	})
@@ -79,7 +86,7 @@ func newTest(t *testing.T) (*model, string) {
 	}
 	m.newDoctor = func(c config.Config) (*doctor.Doctor, error) {
 		d, err := doctor.New(c)
-		d.TMDB = s.URL + "/3"
+		d.Search = s.URL + "/v1"
 		return d, err
 	}
 	m.updates.Base = s.URL
@@ -131,7 +138,7 @@ func run(m *model, cmd tea.Cmd) {
 }
 
 func setUp(t *testing.T, m *model, url string) {
-	press(m, "enter", "tok", "enter", url+"/key=SECRETKEY/manifest.json", "enter")
+	press(m, "enter", fakenomdex.Key, "enter", url+"/key=SECRETKEY/manifest.json", "enter")
 	if len(m.cfg.Missing()) != 0 {
 		t.Fatalf("still missing %v, %s", m.cfg.Missing(), m.note)
 	}
@@ -146,7 +153,7 @@ func TestFirstRun(t *testing.T) {
 	if !strings.Contains(m.render(), "Not set up yet") {
 		t.Error(m.render())
 	}
-	press(m, "enter", "HIDDEN")
+	press(m, "enter", "ndx_HIDDEN")
 	if strings.Contains(m.render(), "HIDDEN") {
 		t.Error("key shown while typing")
 	}
@@ -184,7 +191,7 @@ func TestSearchAndDownload(t *testing.T) {
 	}
 	press(m, "up", "up", "enter")
 	items, _ := m.q.Items()
-	if len(items) != 2 || items[0].TMDB != 1 || items[1].Seasons != "1" || items[1].Episodes != "2-3" {
+	if len(items) != 2 || items[0].Media != fakenomdex.ID(1) || items[1].Seasons != "1" || items[1].Episodes != "2-3" {
 		t.Fatalf("%+v", items)
 	}
 	m.q.Remove(items[1].ID)
@@ -195,7 +202,7 @@ func TestSearchAndDownload(t *testing.T) {
 		}
 		time.Sleep(10 * time.Millisecond)
 	}
-	if _, err := os.Stat(filepath.Join(m.cfg.DownloadDir, "Movies", "Film (1960) [1]", "Film (1960) [1].mp4")); err != nil {
+	if _, err := os.Stat(filepath.Join(m.cfg.DownloadDir, "Movies", "Film (1960) [fake0001]", "Film (1960) [fake0001].mp4")); err != nil {
 		t.Error(err)
 	}
 	press(m, "/queue", "enter")
@@ -211,10 +218,10 @@ func TestFitsAnyWindow(t *testing.T) {
 	for i := range 40 {
 		m.items = append(m.items, queue.Item{ID: i, Title: strings.Repeat("Long title 日本 ", 12), State: queue.Failed, Error: strings.Repeat("reason ", 30)})
 	}
-	m.found = []tmdb.Media{{Kind: tmdb.Movie, Title: strings.Repeat("x", 300)}}
-	big := &sheet{Details: tmdb.Details{Media: tmdb.Media{Kind: tmdb.TV, Title: strings.Repeat("Name 日本 ", 40), Year: "1999", Seasons: []int{0, 1, 2}}, Poster: "x", Tagline: strings.Repeat("tag ", 90),
-		Overview: strings.Repeat("words 日本 ", 200), Score: 45, Votes: 9, Genres: []string{strings.Repeat("genre ", 50)}, Makers: []tmdb.Person{{Name: strings.Repeat("maker ", 50)}},
-		Cast: []tmdb.Person{{Name: strings.Repeat("cast ", 50)}}}, set: map[string]string{}, img: &poster.Picture{RGBA: image.NewRGBA(image.Rect(0, 0, 342, 513))}}
+	m.found = []nomdex.Media{{Kind: nomdex.Movie, Title: strings.Repeat("x", 300)}}
+	big := &sheet{Details: nomdex.Details{Media: nomdex.Media{Kind: nomdex.TV, Title: strings.Repeat("Name 日本 ", 40), Year: "1999", Seasons: []int{0, 1, 2}}, Poster: "x", Source: "https://en.wikipedia.org/wiki/" + strings.Repeat("x", 90),
+		Overview: strings.Repeat("words 日本 ", 200), Genres: []string{strings.Repeat("genre ", 50)}, Makers: []nomdex.Person{{Name: strings.Repeat("maker ", 50)}},
+		Cast: []nomdex.Person{{Name: strings.Repeat("cast ", 50)}}}, set: map[string]string{}, img: &poster.Picture{RGBA: image.NewRGBA(image.Rect(0, 0, 342, 513))}}
 	m.up = true
 	m.state = worker.State{Active: []worker.Active{
 		{Label: strings.Repeat("Some Show S01E01 ", 9), Status: job.Fetching, Done: 5, Total: 10, Quality: "1080p"},
@@ -341,7 +348,7 @@ func TestDetailsPage(t *testing.T) {
 	m.w, m.h = 110, 34
 	press(m, "film", "enter", "enter")
 	s := m.render()
-	for _, want := range []string{"Film (1960)", "Horror", "1h 36m", "76%", "1234 votes", "Be afraid", "Some people in a house", "A Director (Director)", "An Actor (Ben)", "Download", "Quality", "best", "Save to", m.cfg.DownloadDir, "48;2;0;0;0"} {
+	for _, want := range []string{"Film (1960)", "1960-01-01", "horror", "1h 36m", "Some people in a house", "From https://en.wikipedia.org/wiki/Film", "A Director (director)", "An Actor (Ben)", "Download", "Quality", "best", "Save to", m.cfg.DownloadDir, "48;2;0;0;0"} {
 		if !strings.Contains(s, want) {
 			t.Errorf("no %q in\n%s", want, s)
 		}
@@ -376,19 +383,20 @@ func TestDetailsPage(t *testing.T) {
 func TestPreview(t *testing.T) {
 	m, url := newTest(t)
 	setUp(t, m, url)
+	m.w = 110
 	press(m, "film", "enter", "enter")
 	for range len(m.rows()) - 1 {
 		press(m, "down")
 	}
 	press(m, "enter")
-	if s := m.render(); !strings.Contains(s, "What you'd get") || !strings.Contains(s, "720p") || !strings.Contains(s, "Media/Movies/Film (1960) [1]") {
+	if s := m.render(); !strings.Contains(s, "What you'd get") || !strings.Contains(s, "720p") || !strings.Contains(s, "Media/Movies/Film (1960) [fake0001]") {
 		t.Errorf("%s\n%s", m.note, s)
 	}
 	if left, _ := os.ReadDir(m.cfg.DownloadDir); len(left) != 0 {
 		t.Error("downloaded something")
 	}
 	press(m, "esc")
-	if s := m.render(); !strings.Contains(s, "See what you'd get") || !strings.Contains(s, "76%") {
+	if s := m.render(); !strings.Contains(s, "See what you'd get") || !strings.Contains(s, "1h 36m") {
 		t.Error(s)
 	}
 	press(m, "esc")
@@ -586,11 +594,11 @@ func TestSearchByID(t *testing.T) {
 	m, url := newTest(t)
 	setUp(t, m, url)
 	press(m, " 2 ", "enter")
-	if s := m.render(); !strings.Contains(s, "Show, ID 2") || strings.Count(s, "Show, ID") != 1 {
+	if s := m.render(); !strings.Contains(s, "Show, TMDB ID 2") || strings.Count(s, "TMDB ID") != 1 {
 		t.Error(s)
 	}
 	press(m, "enter")
-	if m.at != details || m.sheet.ID != 2 || m.sheet.Kind != tmdb.TV {
+	if m.at != details || m.sheet.ID != fakenomdex.ID(2) || m.sheet.Kind != nomdex.TV {
 		t.Errorf("opened %+v", m.sheet)
 	}
 }

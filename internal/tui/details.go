@@ -17,14 +17,14 @@ import (
 	"github.com/caelen-cater/iris/internal/format"
 	"github.com/caelen-cater/iris/internal/job"
 	"github.com/caelen-cater/iris/internal/netx"
+	"github.com/caelen-cater/iris/internal/nomdex"
 	"github.com/caelen-cater/iris/internal/poster"
 	"github.com/caelen-cater/iris/internal/queue"
-	"github.com/caelen-cater/iris/internal/tmdb"
 )
 
 // What's on the details page
 type sheet struct {
-	tmdb.Details
+	nomdex.Details
 	it queue.Item
 	// Changes only for this download
 	set map[string]string
@@ -38,7 +38,7 @@ type sheet struct {
 
 type (
 	detailsMsg struct {
-		d   tmdb.Details
+		d   nomdex.Details
 		err error
 	}
 	posterMsg struct {
@@ -49,19 +49,19 @@ type (
 	paintMsg struct{ cw, ch int }
 )
 
-func (m *model) choose(x tmdb.Media) tea.Cmd {
+func (m *model) choose(x nomdex.Media) tea.Cmd {
 	r := m.runner()
 	if r == nil {
 		return nil
 	}
 	m.busy = "Getting details"
 	return func() tea.Msg {
-		d, err := r.TMDB.Details(m.ctx, x.Kind, x.ID)
+		d, err := r.Nomdex.Details(m.ctx, x.ID)
 		return detailsMsg{d, err}
 	}
 }
 
-func (m *model) show(d tmdb.Details) tea.Cmd {
+func (m *model) show(d nomdex.Details) tea.Cmd {
 	m.open(details)
 	m.sheet = &sheet{Details: d, it: queue.Item{Profile: m.using}, set: map[string]string{}, gone: d.Poster == ""}
 	r := m.runner()
@@ -117,7 +117,7 @@ func (m *model) sheetRows() []row {
 		return []row{{title: "Profile", detail: err.Error(), bad: true, act: m.pickProfile}}
 	}
 	what := "This film"
-	if s.Kind == tmdb.TV {
+	if s.Kind == nomdex.TV {
 		what = "All of it"
 		if s.it.Seasons != "" {
 			what = "Season " + s.it.Seasons
@@ -127,7 +127,7 @@ func (m *model) sheetRows() []row {
 		}
 	}
 	out := []row{{title: "Download", detail: what, act: m.download}}
-	if s.Kind == tmdb.TV {
+	if s.Kind == nomdex.TV {
 		out = append(out, row{title: "Seasons", detail: or(s.it.Seasons, "All"), act: m.pickSeasons})
 		if got, err := job.Select("season", s.it.Seasons, s.Seasons); s.it.Seasons != "" && err == nil && len(got) == 1 {
 			out = append(out, row{title: "Episodes", detail: or(s.it.Episodes, "All"), act: m.pickEpisodes})
@@ -135,7 +135,7 @@ func (m *model) sheetRows() []row {
 	}
 	for _, k := range []string{"quality", "hdr", "codecs", "audio_languages", "subtitle_languages", "priority", "download_dir", "downloading_dir"} {
 		f, err := config.FindField(k)
-		if err != nil || k == "priority" && s.Kind == tmdb.Movie {
+		if err != nil || k == "priority" && s.Kind == nomdex.Movie {
 			continue
 		}
 		v := f.Show(c)
@@ -313,7 +313,7 @@ func (m *model) preview() tea.Cmd {
 		m.fail(err)
 		return nil
 	}
-	r.TMDB.Patience, r.Source.Patience = 0, 0
+	r.Nomdex.Patience, r.Source.Patience = 0, 0
 	q := job.Request{Kind: m.sheet.Kind, ID: m.sheet.ID, Seasons: it.Seasons, Episodes: it.Episodes, Quality: it.Quality,
 		Profile: it.Profile, Settings: it.Settings, DryRun: true}
 	m.busy = "Looking for it"
@@ -434,19 +434,13 @@ func (s *sheet) text(wide, room int) []string {
 	line := func(st lipgloss.Style, t string) string { return st.Render(short(t, wide)) }
 	head := []string{line(strong, s.Name())}
 	var facts []string
-	for _, f := range []string{s.Rated, s.Released, strings.Join(s.Genres, ", "), length(s.Details)} {
+	for _, f := range []string{s.Released, strings.Join(s.Genres[:min(len(s.Genres), 3)], ", "), length(s.Details)} {
 		if f != "" {
 			facts = append(facts, f)
 		}
 	}
 	if len(facts) > 0 {
 		head = append(head, line(dim, strings.Join(facts, "  ·  ")))
-	}
-	if s.Score > 0 {
-		head = append(head, score(s.Score, s.Votes))
-	}
-	if s.Tagline != "" && room > len(head)+6 {
-		head = append(head, "", line(lipgloss.NewStyle().Italic(true).Foreground(lipgloss.Color("#7C8594")), s.Tagline))
 	}
 	var people []string
 	for _, p := range []struct {
@@ -462,6 +456,10 @@ func (s *sheet) text(wide, room int) []string {
 		people = nil
 	}
 	left -= len(people) + min(len(people), 1)
+	// The overview can't be shown without where it's from
+	if s.Source != "" {
+		left--
+	}
 	if s.Overview != "" && left > 0 {
 		all := strings.Split(lipgloss.NewStyle().Width(wide).Render(s.Overview), "\n")
 		if len(all) > left {
@@ -469,6 +467,9 @@ func (s *sheet) text(wide, room int) []string {
 			all[left-1] = short(strings.TrimRight(all[left-1], " ")+"……", min(wide, lipgloss.Width(strings.TrimRight(all[left-1], " "))+1))
 		}
 		head = append(append(head, ""), all...)
+		if s.Source != "" {
+			head = append(head, line(dim, "From "+s.Source))
+		}
 	}
 	if len(people) > 0 {
 		head = append(append(head, ""), people...)
@@ -476,9 +477,9 @@ func (s *sheet) text(wide, room int) []string {
 	return head[:max(min(len(head), room), 1)]
 }
 
-func length(d tmdb.Details) string {
+func length(d nomdex.Details) string {
 	switch {
-	case d.Kind == tmdb.TV:
+	case d.Kind == nomdex.TV:
 		n := len(slices.DeleteFunc(slices.Clone(d.Seasons), func(s int) bool { return s == 0 }))
 		out := fmt.Sprintf("%d seasons", n)
 		if n == 1 {
@@ -496,23 +497,7 @@ func length(d tmdb.Details) string {
 	return ""
 }
 
-// Colour the score the way TMDB does
-func score(n, votes int) string {
-	colour := good
-	switch {
-	case n < 40:
-		colour = wrong
-	case n < 70:
-		colour = lipgloss.NewStyle().Foreground(lipgloss.Color("#FBBF24"))
-	}
-	out := colour.Bold(true).Render(fmt.Sprintf("%d%%", n)) + " " + colour.Render(strings.Repeat("━", n/10)) + dim.Render(strings.Repeat("─", 10-n/10))
-	if votes > 0 {
-		out += dim.Render(fmt.Sprintf(" %d votes", votes))
-	}
-	return out
-}
-
-func roles(ps []tmdb.Person) string {
+func roles(ps []nomdex.Person) string {
 	var out []string
 	for _, p := range ps[:min(len(ps), 4)] {
 		n := p.Name

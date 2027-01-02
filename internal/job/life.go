@@ -9,7 +9,7 @@ import (
 	"github.com/caelen-cater/iris/internal/download"
 	"github.com/caelen-cater/iris/internal/hook"
 	"github.com/caelen-cater/iris/internal/library"
-	"github.com/caelen-cater/iris/internal/tmdb"
+	"github.com/caelen-cater/iris/internal/nomdex"
 )
 
 // Follow one download and run hooks as it changes
@@ -28,7 +28,7 @@ type life struct {
 	looked time.Time
 }
 
-func (r *Runner) follow(m tmdb.Media, ep *tmdb.Episode) *life {
+func (r *Runner) follow(m nomdex.Media, ep *nomdex.Episode) *life {
 	l := &life{hooks: r.Hooks, d: hook.For(m), retries: r.Retries, quiet: r.Quiet}
 	if ep != nil {
 		l.d.Season, l.d.Episode = strconv.Itoa(ep.Season), strconv.Itoa(ep.Number)

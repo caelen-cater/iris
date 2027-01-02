@@ -25,10 +25,10 @@ import (
 	"github.com/caelen-cater/iris/internal/hook"
 	"github.com/caelen-cater/iris/internal/job"
 	"github.com/caelen-cater/iris/internal/netx"
+	"github.com/caelen-cater/iris/internal/nomdex"
 	"github.com/caelen-cater/iris/internal/notice"
 	"github.com/caelen-cater/iris/internal/queue"
 	"github.com/caelen-cater/iris/internal/service"
-	"github.com/caelen-cater/iris/internal/tmdb"
 	"github.com/caelen-cater/iris/internal/tui"
 	"github.com/caelen-cater/iris/internal/update"
 	"github.com/caelen-cater/iris/internal/worker"
@@ -103,11 +103,12 @@ func run(ctx context.Context, a *app, version string, args []string, errOut io.W
 	}
 	code := codeFailed
 	var s setup
+	var bad nomdex.BadID
 	var quiet said
 	switch {
 	case ctx.Err() != nil:
 		code, err = codeStop, errors.New("stopped, run it again to carry on")
-	case !ran || errors.As(err, &s):
+	case !ran || errors.As(err, &s) || errors.As(err, &bad) || errors.Is(err, job.ErrNoSeasons):
 		code = codeUsage
 	}
 	switch {
@@ -198,21 +199,27 @@ func (a *app) table(rows [][]string) {
 
 func (a *app) object(v any) error { return json.NewEncoder(a.out).Encode(v) }
 
-func target(args []string) (tmdb.Kind, int, error) {
-	var k tmdb.Kind
-	switch args[0] {
-	case "movie", "film":
-		k = tmdb.Movie
-	case "tv", "show":
-		k = tmdb.TV
-	default:
-		return k, 0, setup{fmt.Errorf("%q should be movie or tv", args[0])}
+// Read an ID, with movie or tv before it if it's a TMDB number
+func target(args []string) (k nomdex.Kind, id string, err error) {
+	if len(args) == 2 {
+		switch args[0] {
+		case "movie", "film":
+			k = nomdex.Movie
+		case "tv", "show":
+			k = nomdex.TV
+		default:
+			return "", "", setup{fmt.Errorf("%q should be movie or tv", args[0])}
+		}
+		args = args[1:]
 	}
-	id, err := strconv.Atoi(args[1])
-	if err != nil || id < 1 {
-		return k, 0, setup{fmt.Errorf("%q isn't a TMDB ID, use iris search to find one", args[1])}
+	id = strings.TrimSpace(args[0])
+	if _, err := strconv.Atoi(id); err == nil && k == "" {
+		return "", "", setup{fmt.Errorf("%s could be a film or a show, use tmdb:movie:%[1]s or tmdb:tv:%[1]s", id)}
 	}
-	return k, id, nil
+	if id == "" || id == "movie" || id == "tv" {
+		return "", "", setup{errors.New("there's no ID there, use iris search to find one")}
+	}
+	return k, nomdex.Ask(k, id), nil
 }
 
 type pick struct {
@@ -229,9 +236,9 @@ func (p *pick) flags(c *cobra.Command) {
 	c.Flags().BoolVar(&p.noPriority, "no-priority", false, "download every episode side by side")
 }
 
-func (p *pick) check(k tmdb.Kind) error {
-	if k == tmdb.Movie && (p.seasons != "" || p.episodes != "") {
-		return setup{errors.New("films don't have seasons or episodes")}
+func (p *pick) check(k nomdex.Kind) error {
+	if k == nomdex.Movie && (p.seasons != "" || p.episodes != "") {
+		return job.ErrNoSeasons
 	}
 	if p.episodes != "" && p.seasons == "" {
 		return setup{errors.New("--episode needs --season")}
@@ -266,14 +273,14 @@ func (p *pick) first(c *cobra.Command) (*int, error) {
 
 func (a *app) search() *cobra.Command {
 	return &cobra.Command{
-		Use: "search <title or id>", Short: "Find a film or show and its TMDB ID", Args: cobra.MinimumNArgs(1),
+		Use: "search <title or id>", Short: "Find a film or show and its ID", Args: cobra.MinimumNArgs(1),
 		RunE: func(c *cobra.Command, args []string) error {
 			r, err := a.runner(nil)
 			if err != nil {
 				return err
 			}
-			r.TMDB.Patience = 0
-			ms, err := r.TMDB.Search(c.Context(), strings.Join(args, " "))
+			r.Nomdex.Patience = 0
+			ms, err := r.Nomdex.Search(c.Context(), strings.Join(args, " "))
 			if err != nil {
 				return err
 			}
@@ -282,7 +289,7 @@ func (a *app) search() *cobra.Command {
 				if a.json {
 					a.object(map[string]any{"kind": m.Kind, "id": m.ID, "year": m.Year, "title": m.Title})
 				}
-				rows = append(rows, []string{string(m.Kind), strconv.Itoa(m.ID), m.Year, m.Title})
+				rows = append(rows, []string{string(m.Kind), m.ID, m.Year, m.Title})
 			}
 			if len(ms) == 0 {
 				return errors.New("nothing found")
@@ -300,8 +307,8 @@ func (a *app) get() *cobra.Command {
 	var output string
 	var dry bool
 	c := &cobra.Command{
-		Use: "get movie|tv <tmdb id>", Short: "Download now", Args: cobra.ExactArgs(2),
-		Example: "  iris get movie 775\n  iris get tv <tmdb id> -s 1 -e 2-5\n  iris get movie 775 --output /srv/film.mp4",
+		Use: "get <id>", Short: "Download now", Args: cobra.RangeArgs(1, 2),
+		Example: "  iris get tt0063350\n  iris get <id> -s 1 -e 2-5\n  iris get tt0063350 --output /srv/film.mp4",
 		RunE: func(c *cobra.Command, args []string) error {
 			k, id, err := target(args)
 			if err == nil {
@@ -355,7 +362,7 @@ func (a *app) jobs(ctx context.Context, hide, dry bool, fn func(*job.Runner) err
 func (a *app) add() *cobra.Command {
 	var p pick
 	c := &cobra.Command{
-		Use: "add movie|tv <tmdb id>", Short: "Add to the queue", Args: cobra.ExactArgs(2),
+		Use: "add <id>", Short: "Add to the queue", Args: cobra.RangeArgs(1, 2),
 		RunE: func(c *cobra.Command, args []string) error {
 			k, id, err := target(args)
 			if err == nil {
@@ -372,8 +379,11 @@ func (a *app) add() *cobra.Command {
 			if err != nil {
 				return err
 			}
-			r.TMDB.Patience = 0
-			m, err := r.TMDB.Get(c.Context(), k, id)
+			r.Nomdex.Patience = 0
+			m, err := r.Nomdex.Get(c.Context(), id)
+			if err == nil {
+				err = job.Request{Kind: k, Seasons: p.seasons, Episodes: p.episodes}.Fits(m)
+			}
 			if err != nil {
 				return err
 			}
@@ -381,7 +391,7 @@ func (a *app) add() *cobra.Command {
 			if err != nil {
 				return err
 			}
-			it, err := q.Add(queue.Item{Kind: k, TMDB: id, Title: m.Name(), Seasons: p.seasons, Episodes: p.episodes,
+			it, err := q.Add(queue.Item{Kind: m.Kind, Media: m.ID, TMDB: m.TMDB, Title: m.Name(), Seasons: p.seasons, Episodes: p.episodes,
 				Quality: p.quality, Profile: a.profile, Priority: first})
 			if err != nil {
 				return fmt.Errorf("%s: %w", m.Name(), err)
@@ -455,9 +465,9 @@ func (a *app) queue() *cobra.Command {
 				fmt.Fprintln(a.out, "queue is empty")
 				return nil
 			}
-			rows := [][]string{{"ID", "STATE", "KIND", "TMDB", "TITLE", "DETAIL"}}
+			rows := [][]string{{"ID", "STATE", "KIND", "MEDIA", "TITLE", "DETAIL"}}
 			for _, it := range items {
-				rows = append(rows, []string{strconv.Itoa(it.ID), string(it.State), string(it.Kind), strconv.Itoa(it.TMDB), it.Title, detail(it)})
+				rows = append(rows, []string{strconv.Itoa(it.ID), string(it.State), string(it.Kind), it.Media, it.Title, detail(it)})
 			}
 			a.table(rows)
 			return nil
@@ -547,9 +557,9 @@ func (a *app) work(ctx context.Context, drain bool) error {
 func (a *app) missing() *cobra.Command {
 	var dry bool
 	c := &cobra.Command{
-		Use: "missing [tmdb id]...", Short: "Fill the gaps in shows you have, or only the ones given",
+		Use: "missing [id]...", Short: "Fill the gaps in shows you have, or only the ones given",
 		RunE: func(c *cobra.Command, args []string) error {
-			var ids []int
+			var ids []string
 			for _, s := range args {
 				_, id, err := target([]string{"tv", s})
 				if err != nil {
@@ -566,10 +576,10 @@ func (a *app) missing() *cobra.Command {
 				}
 				var all job.Failures
 				for _, id := range ids {
-					err := r.Run(c.Context(), job.Request{Kind: tmdb.TV, ID: id, DryRun: dry})
+					err := r.Run(c.Context(), job.Request{Kind: nomdex.TV, ID: id, DryRun: dry})
 					var f job.Failures
 					if err != nil && !errors.As(err, &f) {
-						r.On(job.Event{Status: job.Broken, Label: fmt.Sprintf("tv %d", id), Note: err.Error()})
+						r.On(job.Event{Status: job.Broken, Label: "tv " + id, Note: err.Error()})
 						f = job.Failures{Of: 1, Errs: []error{err}}
 					}
 					all.Of += f.Of

@@ -21,10 +21,10 @@ import (
 	"github.com/caelen-cater/iris/internal/doctor"
 	"github.com/caelen-cater/iris/internal/hook"
 	"github.com/caelen-cater/iris/internal/job"
+	"github.com/caelen-cater/iris/internal/nomdex"
 	"github.com/caelen-cater/iris/internal/poster"
 	"github.com/caelen-cater/iris/internal/queue"
 	"github.com/caelen-cater/iris/internal/service"
-	"github.com/caelen-cater/iris/internal/tmdb"
 	"github.com/caelen-cater/iris/internal/update"
 	"github.com/caelen-cater/iris/internal/worker"
 )
@@ -86,7 +86,7 @@ type model struct {
 	bad       bool
 	busy      string
 	asked     string
-	found     []tmdb.Media
+	found     []nomdex.Media
 	broken    []job.Damaged
 	results   []doctor.Result
 	picked    int
@@ -112,7 +112,7 @@ type (
 	workerMsg struct{ err error }
 	foundMsg  struct {
 		asked string
-		ms    []tmdb.Media
+		ms    []nomdex.Media
 		err   error
 	}
 	brokenMsg struct {
@@ -401,7 +401,7 @@ func (m *model) key(k tea.KeyPressMsg) tea.Cmd {
 			return m.open(queued)
 		case m.at == details:
 			m.open(results)
-			m.cur = max(slices.IndexFunc(m.found, func(x tmdb.Media) bool { return x.Kind == m.sheet.Kind && x.ID == m.sheet.ID }), 0)
+			m.cur = max(slices.IndexFunc(m.found, func(x nomdex.Media) bool { return x.ID == m.sheet.ID }), 0)
 			return nil
 		}
 		return m.open(home)
@@ -519,7 +519,7 @@ func (m *model) rows() []row {
 	case home:
 		if len(m.cfg.Missing()) > 0 {
 			return []row{
-				{title: "Set up Iris", detail: "A TMDB token and a Stremio add-on", act: m.setUp},
+				{title: "Set up Iris", detail: "A Nomdex key and a Stremio add-on", act: m.setUp},
 				{title: "All settings", act: func() tea.Cmd { return m.open(settings) }},
 			}
 		}
@@ -540,11 +540,11 @@ func (m *model) rows() []row {
 	case results:
 		for _, x := range m.found {
 			kind := "Film"
-			if x.Kind == tmdb.TV {
+			if x.Kind == nomdex.TV {
 				kind = "Show"
 			}
-			if strconv.Itoa(x.ID) == m.asked {
-				kind += ", ID " + m.asked
+			if strconv.Itoa(x.TMDB) == m.asked {
+				kind += ", TMDB ID " + m.asked
 			}
 			out = append(out, row{title: x.Name(), detail: kind, act: func() tea.Cmd { return m.choose(x) }})
 		}
@@ -752,7 +752,7 @@ func (m *model) runner() *job.Runner {
 		return nil
 	}
 	r.Hooks = m.hooks
-	r.TMDB.Patience = 0
+	r.Nomdex.Patience = 0
 	return r
 }
 
@@ -763,12 +763,12 @@ func (m *model) search(q string) tea.Cmd {
 	}
 	m.busy = "Searching"
 	return func() tea.Msg {
-		ms, err := r.TMDB.Search(m.ctx, q)
+		ms, err := r.Nomdex.Search(m.ctx, q)
 		return foundMsg{q, ms, err}
 	}
 }
 
-func (m *model) add(x tmdb.Media, it queue.Item) {
+func (m *model) add(x nomdex.Media, it queue.Item) {
 	if err := m.put(x, it); err != nil {
 		m.fail(fmt.Errorf("%s is %w", x.Name(), err))
 	} else {
@@ -778,8 +778,8 @@ func (m *model) add(x tmdb.Media, it queue.Item) {
 	m.open(home)
 }
 
-func (m *model) put(x tmdb.Media, it queue.Item) error {
-	it.Kind, it.TMDB, it.Title = x.Kind, x.ID, x.Name()
+func (m *model) put(x nomdex.Media, it queue.Item) error {
+	it.Kind, it.Media, it.TMDB, it.Title = x.Kind, x.ID, x.TMDB, x.Name()
 	_, err := m.q.Add(it)
 	if err == nil {
 		m.hooks.Fire(it.Hook(x))
@@ -799,7 +799,7 @@ func (m *model) fillGaps() tea.Cmd {
 			return doneMsg{err: err}
 		}
 		for _, id := range ids {
-			x, err := r.TMDB.Get(m.ctx, tmdb.TV, id)
+			x, err := r.Nomdex.Get(m.ctx, id)
 			if err != nil {
 				return doneMsg{err: err}
 			}

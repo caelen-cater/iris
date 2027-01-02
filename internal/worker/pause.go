@@ -2,8 +2,8 @@ package worker
 
 import (
 	"github.com/caelen-cater/iris/internal/hook"
+	"github.com/caelen-cater/iris/internal/nomdex"
 	"github.com/caelen-cater/iris/internal/queue"
-	"github.com/caelen-cater/iris/internal/tmdb"
 )
 
 // Pause holds or resumes an item and runs the hooks for it
@@ -17,7 +17,7 @@ func Pause(q queue.Queue, hooks *hook.Runner, id int, on bool) (it queue.Item, c
 	if it, changed, err = do(id); err != nil || !changed {
 		return it, false, err
 	}
-	d := it.Hook(tmdb.Media{Kind: it.Kind, ID: it.TMDB, Title: it.Title}.Split())
+	d := it.Hook(nomdex.Media{Kind: it.Kind, ID: it.Media, TMDB: it.TMDB, Title: it.Title}.Split())
 	d.Event = event
 	// Add the file if it's only downloading one
 	var mine []Active

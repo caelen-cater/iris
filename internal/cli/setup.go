@@ -97,11 +97,11 @@ func (a *app) setup() *cobra.Command {
 				key, label string
 				test       func(*doctor.Doctor, context.Context) doctor.Result
 			}{
-				{"search_key", "TMDB read token or API key", (*doctor.Doctor).Token},
+				{"search_key", "Nomdex key, from nomdex.org/keys", (*doctor.Doctor).Token},
 				{"services", "Stremio add-on URL, with a space between them if you have more", (*doctor.Doctor).Service},
 				{"download_dir", "Download folder", (*doctor.Doctor).Folder},
 			} {
-				if s.key == "search_key" && !cfg.OnTMDB() {
+				if s.key == "search_key" && !cfg.OnNomdex() {
 					if d, err := a.newDoctor(cfg); err == nil {
 						a.result(d.Token(c.Context()))
 					}
