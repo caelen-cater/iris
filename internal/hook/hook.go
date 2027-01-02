@@ -25,6 +25,7 @@ type Details struct {
 	Title string `json:"title"`
 	Year  string `json:"year"`
 	Type  string `json:"type"`
+	ID    string `json:"id"`
 	TMDB  int    `json:"tmdb_id"`
 	// Text because something added can cover a range like 1-3
 	Season  string `json:"season"`
@@ -36,7 +37,7 @@ type Details struct {
 }
 
 func For(m nomdex.Media) Details {
-	return Details{Title: m.Title, Year: m.Year, Type: string(m.Kind), TMDB: m.TMDB}
+	return Details{Title: m.Title, Year: m.Year, Type: string(m.Kind), ID: m.ID, TMDB: m.TMDB}
 }
 
 // Example makes up details for a test
@@ -67,7 +68,7 @@ func (d Details) vars() [][2]string {
 	}
 	return [][2]string{
 		{"IRIS_EVENT", d.Event}, {"IRIS_TITLE", d.Title}, {"IRIS_YEAR", d.Year}, {"IRIS_TYPE", d.Type},
-		{"IRIS_TMDB_ID", num(int64(d.TMDB))}, {"IRIS_SEASON", d.Season}, {"IRIS_EPISODE", d.Episode},
+		{"IRIS_ID", d.ID}, {"IRIS_TMDB_ID", num(int64(d.TMDB))}, {"IRIS_SEASON", d.Season}, {"IRIS_EPISODE", d.Episode},
 		{"IRIS_QUALITY", d.Quality}, {"IRIS_SIZE", num(d.Size)}, {"IRIS_FILE", d.File}, {"IRIS_ERROR", d.Error},
 	}
 }
@@ -93,7 +94,7 @@ func (r *Runner) Fire(d Details) {
 		return
 	}
 	// Keep events for the same file in order
-	key := fmt.Sprint(d.Type, d.TMDB, " ", d.Season, " ", d.Episode)
+	key := fmt.Sprint(d.Type, d.ID, " ", d.Season, " ", d.Episode)
 	done := make(chan struct{})
 	r.mu.Lock()
 	before := r.last[key]

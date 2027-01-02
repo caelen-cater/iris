@@ -36,8 +36,8 @@ func TestDetailsArriveSafely(t *testing.T) {
 	title := `It's "$(touch ` + dir + `/pwned)" ; touch ` + dir + `/pwned & Co` + "\nTwo"
 	d := For(nomdex.Media{Kind: nomdex.TV, ID: "sh0w0012", TMDB: 12, Title: title, Year: "1999"})
 	d.Event, d.Season, d.Episode, d.Quality, d.Size, d.File = "finished", "0", "3", "1080p", 99, "/lib/$(x).mkv"
-	out, err := Run(c, `printf '%s|' "$IRIS_EVENT" "$IRIS_TITLE" "$IRIS_YEAR" "$IRIS_TYPE" "$IRIS_TMDB_ID" "$IRIS_SEASON" "$IRIS_EPISODE" "$IRIS_QUALITY" "$IRIS_SIZE" "$IRIS_FILE" "$IRIS_ERROR"`, d)
-	if err != nil || out != "finished|"+title+"|1999|tv|12|0|3|1080p|99|/lib/$(x).mkv||" {
+	out, err := Run(c, `printf '%s|' "$IRIS_EVENT" "$IRIS_TITLE" "$IRIS_YEAR" "$IRIS_TYPE" "$IRIS_ID" "$IRIS_TMDB_ID" "$IRIS_SEASON" "$IRIS_EPISODE" "$IRIS_QUALITY" "$IRIS_SIZE" "$IRIS_FILE" "$IRIS_ERROR"`, d)
+	if err != nil || out != "finished|"+title+"|1999|tv|sh0w0012|12|0|3|1080p|99|/lib/$(x).mkv||" {
 		t.Errorf("%q %v", out, err)
 	}
 	out, err = Run(c, "cat", d)
@@ -121,9 +121,9 @@ func TestFailuresWarnAndCarryOn(t *testing.T) {
 	var warned []string
 	r := New(func(s string) { mu.Lock(); warned = append(warned, s); mu.Unlock() })
 	start := time.Now()
-	r.Fire(Details{Event: "started", TMDB: 1})
-	r.Fire(Details{Event: "finished", TMDB: 1})
-	r.Fire(Details{Event: "ready", TMDB: 1})
+	r.Fire(Details{Event: "started", ID: "sh0w0001"})
+	r.Fire(Details{Event: "finished", ID: "sh0w0001"})
+	r.Fire(Details{Event: "ready", ID: "sh0w0001"})
 	if time.Since(start) > 50*time.Millisecond {
 		t.Error("held up the download")
 	}
