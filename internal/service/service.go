@@ -66,9 +66,19 @@ func Install() error {
 	if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
 		return err
 	}
+	had := Installed()
 	if err := os.WriteFile(p, []byte(body), 0o644); err != nil {
 		return err
 	}
+	err = load(p)
+	// It would look like it's on otherwise
+	if err != nil && !had {
+		os.Remove(p)
+	}
+	return err
+}
+
+func load(p string) error {
 	if runtime.GOOS == "darwin" {
 		run("launchctl", "bootout", domain()+"/"+label) // Ignore if not loaded
 		return run("launchctl", "bootstrap", domain(), p)
