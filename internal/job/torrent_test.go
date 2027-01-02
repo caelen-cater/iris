@@ -76,6 +76,9 @@ func TestTorrentPack(t *testing.T) {
 		t.Fatal(err)
 	}
 	saved(t, r, one, two)
+	if got := last(events(), Fetching); len(got) == 0 || got[0].From != "127.0.0.1, as a torrent" {
+		t.Errorf("%+v", got)
+	}
 }
 
 func TestTorrentKeepsToProxy(t *testing.T) {

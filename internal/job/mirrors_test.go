@@ -60,6 +60,10 @@ func TestSendsToEveryMirror(t *testing.T) {
 	if up := last(es, Uploading); len(up) == 0 || up[0].Mirror != "nas" {
 		t.Errorf("uploading %+v", up)
 	}
+	const season = "TV Shows/Show [fake0001]/Season 1"
+	if got := last(es, Fetching); len(got) == 0 || got[0].To != "s3://films/media/"+season+", s3://films/"+season || got[0].From != "127.0.0.1" {
+		t.Errorf("fetching %+v", got)
+	}
 	rec.take()
 
 	// Already there, so nothing to fetch or send

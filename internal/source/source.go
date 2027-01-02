@@ -29,6 +29,8 @@ type Stream struct {
 	Title       string `json:"title"`
 	Description string `json:"description"`
 	URL         string `json:"url"`
+	// Name of the service that listed it
+	From string `json:"-"`
 	// Only for torrents
 	InfoHash string   `json:"infoHash"`
 	Index    *int     `json:"fileIdx"`
@@ -123,6 +125,11 @@ func (c Client) ask(ctx context.Context, kind, id string) (found []Stream, down 
 			wg.Go(func() { lists[i], errs[i] = c.once(ctx, s.URL, id) })
 		}
 		wg.Wait()
+		for i, l := range lists {
+			for j := range l {
+				l[j].From = from[i].Name()
+			}
+		}
 		found, down = slices.Concat(lists...), nil
 		for i, err := range errs {
 			if err != nil && !errors.Is(err, ErrNone) {

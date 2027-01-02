@@ -87,6 +87,8 @@ type Event struct {
 	Quality     string
 	Note        string // Path once saved, otherwise a reason
 	File        string // Where it is while downloading
+	From        string // Service it's from
+	To          string // Folder it's going to
 	Done, Total int64
 	Mirror      string   // The one it's being sent to
 	Places      []string // Everywhere it ends up
@@ -160,6 +162,7 @@ type target struct {
 	label string
 	base  string
 	out   string // Exact path instead of base
+	to    string // Every folder it ends up in
 	ep    *nomdex.Episode
 	life  *life
 }
@@ -552,8 +555,15 @@ func (r *Runner) one(ctx context.Context, s store, m nomdex.Media, t target, wan
 	if have.here {
 		t.life.reuse()
 		t.life.complete(file)
-	} else if file, err = r.fetch(ctx, m, t, want); err != nil {
-		return false, err
+	} else {
+		folders, err := r.places(s, filepath.Dir(cmp.Or(t.out, t.base)))
+		if err != nil {
+			return false, err
+		}
+		t.to = strings.Join(folders, ", ")
+		if file, err = r.fetch(ctx, m, t, want); err != nil {
+			return false, err
+		}
 	}
 	to, err := r.places(s, file)
 	if err == nil && len(s.mirrors) > 0 {
@@ -770,7 +780,10 @@ func (r *Runner) from(ctx context.Context, st source.Stream, t target, base stri
 }
 
 func (r *Runner) stream(ctx context.Context, st source.Stream, t target, base, request string, runtime time.Duration) (string, error) {
-	e := Event{Label: t.label, Total: -1}
+	e := Event{Label: t.label, From: st.From, To: t.to, Total: -1}
+	if _, ok := st.Torrent(); ok {
+		e.From += ", as a torrent"
+	}
 	if h := st.Height(); h > 0 {
 		e.Quality = fmt.Sprintf("%dp", h)
 	}
