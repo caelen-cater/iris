@@ -73,7 +73,7 @@ func (q Queue) Paused() (bool, error) {
 
 // Shown gives an item ready to print
 func (i Item) Shown(all bool) Item {
-	i.State, i.Paused, i.Quiet = i.Status(all), false, false
+	i.State, i.Paused, i.Quiet, i.Files = i.Status(all), false, false, nil
 	return i
 }
 

@@ -191,9 +191,10 @@ func (w Worker) Run(ctx context.Context, drain bool) (failed int, err error) {
 			}
 		}
 		for len(running) < slots.N && ctx.Err() == nil {
-			id := new(int)
+			id, files := new(int), map[string]queue.File{}
 			r, err := w.Runner(func(e job.Event) {
 				b.event(*id, e)
+				remember(h, *id, files, e)
 				if w.On != nil {
 					onMu.Lock()
 					defer onMu.Unlock()
@@ -213,6 +214,9 @@ func (w Worker) Run(ctx context.Context, drain bool) (failed int, err error) {
 				break
 			}
 			*id, r.Slots, r.Hooks, r.Retries, r.Quiet = it.ID, slots, w.Hooks, !it.LastTry(), it.Quiet
+			for _, f := range it.Files {
+				files[f.Label] = f
+			}
 			ctx, stop := context.WithCancelCause(ctx)
 			running[it.ID] = stop
 			go func() { done <- result{it.ID, w.do(ctx, h, r, it)} }()
@@ -240,6 +244,22 @@ func (w Worker) Run(ctx context.Context, drain bool) (failed int, err error) {
 				w.Hooks.Fire(hook.Details{Event: "queue-finished"})
 			}
 		case <-time.After(w.Poll):
+		}
+	}
+}
+
+// Write down which files are unfinished whenever that changes
+func remember(h queue.Worker, id int, files map[string]queue.File, e job.Event) {
+	old, had := files[e.Label]
+	switch e.Status {
+	case job.Fetching:
+		f := queue.File{Label: e.Label, Path: e.File, Quality: e.Quality, From: e.From, To: e.To, Size: max(e.Total, 0)}
+		if f != old && h.Keep(id, f) == nil {
+			files[e.Label] = f
+		}
+	case job.Uploading, job.Saved, job.Skipped:
+		if had && h.Forget(id, e.Label) == nil {
+			delete(files, e.Label)
 		}
 	}
 }

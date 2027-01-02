@@ -8,6 +8,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"strings"
 
 	"github.com/caelen-cater/iris/internal/library"
 )
@@ -52,6 +53,19 @@ func Discard(base string) {
 		os.Remove(base + m.Ext)
 	}
 	os.Remove(notes(base))
+}
+
+// Delete removes an unfinished file by its path, or says why it can't
+func Delete(file string) error {
+	err := os.Remove(file)
+	if inUse(err) {
+		return fmt.Errorf("%s is open in another program, close it and try again", filepath.Base(file))
+	}
+	if err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return err
+	}
+	Discard(strings.TrimSuffix(file, filepath.Ext(file)))
+	return nil
 }
 
 func resumable(base, want string) (int64, meta) {

@@ -7,6 +7,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"time"
 
@@ -32,6 +33,16 @@ var (
 	ErrRunning = errors.New("downloading right now, pause it first")
 )
 
+// File is an unfinished download that belongs to an item
+type File struct {
+	Label   string `json:"label"`
+	Path    string `json:"path"`
+	Quality string `json:"quality,omitempty"`
+	From    string `json:"from,omitempty"`
+	To      string `json:"to,omitempty"`
+	Size    int64  `json:"size,omitempty"`
+}
+
 type Item struct {
 	ID    int         `json:"id"`
 	Kind  nomdex.Kind `json:"kind"`
@@ -55,6 +66,7 @@ type Item struct {
 	Error   string    `json:"error,omitempty"`
 	// Qualities there were when the one asked for was missing
 	Available []string  `json:"available,omitzero"`
+	Files     []File    `json:"files,omitempty"`
 	Added     time.Time `json:"added"`
 }
 
@@ -275,6 +287,29 @@ func (w Worker) Later(id int, at time.Time, why error) error {
 		i, err := f.find(id)
 		if err == nil {
 			f.Items[i].State, f.Items[i].RetryAt, f.Items[i].Error, f.Items[i].Available = Waiting, at, why.Error(), nil
+		}
+		return err
+	})
+}
+
+// Keep remembers an unfinished file, so it can be found while it isn't downloading
+func (w Worker) Keep(id int, x File) error {
+	return w.q.edit(func(f *file) error {
+		i, err := f.find(id)
+		if err == nil {
+			it := &f.Items[i]
+			it.Files = append(slices.DeleteFunc(it.Files, func(o File) bool { return o.Label == x.Label }), x)
+		}
+		return err
+	})
+}
+
+// Forget a file that isn't unfinished any more
+func (w Worker) Forget(id int, label string) error {
+	return w.q.edit(func(f *file) error {
+		i, err := f.find(id)
+		if err == nil {
+			f.Items[i].Files = slices.DeleteFunc(f.Items[i].Files, func(o File) bool { return o.Label == label })
 		}
 		return err
 	})
